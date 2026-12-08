@@ -111,4 +111,18 @@ VITE_GOOGLE_CLIENT_ID=      # OAuth client from Google Cloud Console
 VITE_GOOGLE_CLIENT_SECRET=  # Must have Calendar API enabled on the GCP project
 ```
 
+### Local Supabase (dev)
+
+The Supabase CLI is a devDependency (`npx supabase …`); config lives in `supabase/config.jsonc`. Docker Desktop must be running.
+
+```bash
+npm run db:start    # start local stack (applies supabase/migrations on first start)
+npm run db:status   # print URLs + keys
+npm run db:reset    # wipe local DB, re-run all migrations + seed.sql
+npm run db:diff -- <name>  # generate a migration from schema changes made in Studio
+npm run db:stop
+```
+
+`.env.development.local` points at the local stack (`http://127.0.0.1:54321`) and wins over `.env.local` in `vite` dev mode (`npm run dev` / `npm run tauri dev`); production builds still use the cloud values from `.env.local`. Studio: http://127.0.0.1:54323. Auth emails (signup confirm, password reset) are captured by Mailpit at http://127.0.0.1:54324 — nothing is actually sent.
+
 The Google OAuth redirect URI is `http://localhost:{port}` (dynamic port assigned by `tauri-plugin-oauth`). Add `http://localhost` as an authorised redirect URI in the GCP console (with no port — Google allows any port on localhost for desktop apps).

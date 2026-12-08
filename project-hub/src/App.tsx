@@ -1,6 +1,8 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 
 import { useAppUpdater } from '@/hooks/useAppUpdater'
+import { useAuth } from '@/hooks/useAuth'
+import { ResetPassword } from '@/pages/ResetPassword'
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute'
 import { AppLayout } from '@/components/layout/AppLayout'
 import { AddToMavisDialog } from '@/components/AddToMavisDialog'
@@ -17,11 +19,16 @@ import { Chat } from '@/pages/Chat'
 
 function App() {
   useAppUpdater()
+  const passwordRecovery = useAuth((s) => s.passwordRecovery)
+  if (passwordRecovery) {
+    return <BrowserRouter><ResetPassword /></BrowserRouter>
+  }
   return (
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/signup" element={<Signup />} />
+        <Route path="/reset-password" element={<ResetPassword />} />
         <Route
           path="/"
           element={
