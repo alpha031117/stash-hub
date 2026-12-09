@@ -1,8 +1,7 @@
 'use client'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiGet, unwrap } from '@/lib/api'
-import { createCompany, deleteCompany, updateCompany } from '@/server/actions/data'
+import { apiGet, apiSend } from '@/lib/api'
 import type { Company } from '@/lib/types'
 
 export type { Company } from '@/lib/types'
@@ -20,7 +19,7 @@ export function useCreateCompany() {
   const qc = useQueryClient()
 
   return useMutation({
-    mutationFn: (values: { name: string; color: string }) => unwrap(createCompany(values)),
+    mutationFn: (values: { name: string; color: string }) => apiSend<Company>('POST', '/api/companies', values),
     onSuccess: () => qc.invalidateQueries({ queryKey: QUERY_KEY }),
   })
 }
@@ -30,7 +29,7 @@ export function useUpdateCompany() {
 
   return useMutation({
     mutationFn: ({ id, ...values }: { id: string; name: string; color: string }) =>
-      unwrap(updateCompany(id, values)),
+      apiSend<Company>('PATCH', `/api/companies/${id}`, values),
     onSuccess: () => qc.invalidateQueries({ queryKey: QUERY_KEY }),
   })
 }
@@ -39,7 +38,7 @@ export function useDeleteCompany() {
   const qc = useQueryClient()
 
   return useMutation({
-    mutationFn: (id: string) => unwrap(deleteCompany(id)),
+    mutationFn: (id: string) => apiSend('DELETE', `/api/companies/${id}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: QUERY_KEY }),
   })
 }

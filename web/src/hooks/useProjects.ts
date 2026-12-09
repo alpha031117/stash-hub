@@ -1,8 +1,7 @@
 'use client'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiGet, unwrap } from '@/lib/api'
-import { createProject, deleteProject, updateProject } from '@/server/actions/data'
+import { apiGet, apiSend } from '@/lib/api'
 import { useUiStore } from '@/stores/uiStore'
 import type { Project, ProjectInput, ProjectRow } from '@/lib/types'
 
@@ -35,7 +34,7 @@ export function useCreateProject() {
   const activeCompanyId = useUiStore((s) => s.activeCompanyId)
 
   return useMutation({
-    mutationFn: (values: ProjectInput) => unwrap(createProject(activeCompanyId!, values)),
+    mutationFn: (values: ProjectInput) => apiSend<Project>('POST', '/api/projects', { ...values, company_id: activeCompanyId }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: projectQueryKey(activeCompanyId) })
       qc.invalidateQueries({ queryKey: ['all-projects'] })
@@ -49,7 +48,7 @@ export function useUpdateProject() {
 
   return useMutation({
     mutationFn: ({ id, ...values }: ProjectInput & { id: string }) =>
-      unwrap(updateProject(id, values)),
+      apiSend<Project>('PATCH', `/api/projects/${id}`, values),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: projectQueryKey(activeCompanyId) })
       qc.invalidateQueries({ queryKey: ['all-projects'] })
@@ -62,7 +61,7 @@ export function useDeleteProject() {
   const activeCompanyId = useUiStore((s) => s.activeCompanyId)
 
   return useMutation({
-    mutationFn: (id: string) => unwrap(deleteProject(id)),
+    mutationFn: (id: string) => apiSend('DELETE', `/api/projects/${id}`),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: projectQueryKey(activeCompanyId) })
       qc.invalidateQueries({ queryKey: ['all-projects'] })

@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import Link from 'next/link'
-import { requestPasswordReset } from '@/server/actions/auth'
+import { requestPasswordReset } from '@/lib/auth'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -34,8 +34,8 @@ export function ForgotPassword() {
           <CardTitle>Reset your password</CardTitle>
           <CardDescription>
             {sentTo
-              ? `If ${sentTo} has an account, a reset link is on its way.`
-              : "We'll email you a link to set a new password."}
+              ? `If ${sentTo} has an account, a reset link was written to the API server's log (there is no mail server on a local install).`
+              : "We'll create a link to set a new password."}
           </CardDescription>
         </CardHeader>
         <CardContent>

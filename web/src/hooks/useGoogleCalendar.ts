@@ -3,8 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiGet, unwrap } from '@/lib/api'
-import { googleDisconnect } from '@/server/actions/google'
+import { apiGet, apiSend } from '@/lib/api'
 import { useUiStore } from '@/stores/uiStore'
 import type { Meeting } from '@/lib/types'
 
@@ -91,7 +90,8 @@ export function useGoogleDisconnect() {
   const companyId = useUiStore((s) => s.activeCompanyId)
 
   return useMutation({
-    mutationFn: () => unwrap(googleDisconnect(companyId!)),
+    mutationFn: () =>
+      apiSend('DELETE', `/api/google/connection?companyId=${encodeURIComponent(companyId!)}`),
     onSuccess: () => {
       if (!companyId) return
       qc.setQueryData(connectedKey(companyId), false)

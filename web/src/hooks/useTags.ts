@@ -1,8 +1,7 @@
 'use client'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiGet, unwrap } from '@/lib/api'
-import { createTag, deleteTag, setTaskTags } from '@/server/actions/data'
+import { apiGet, apiSend } from '@/lib/api'
 import { useUiStore } from '@/stores/uiStore'
 import type { Tag } from '@/lib/types'
 
@@ -26,7 +25,7 @@ export function useCreateTag() {
 
   return useMutation({
     mutationFn: (values: { name: string; color?: string }) =>
-      unwrap(createTag(companyId!, values)),
+      apiSend<Tag>('POST', '/api/tags', { ...values, company_id: companyId }),
     onSuccess: () => qc.invalidateQueries({ queryKey: QUERY_KEY(companyId) }),
   })
 }
@@ -36,7 +35,7 @@ export function useDeleteTag() {
   const companyId = useUiStore((s) => s.activeCompanyId)
 
   return useMutation({
-    mutationFn: (id: string) => unwrap(deleteTag(id)),
+    mutationFn: (id: string) => apiSend('DELETE', `/api/tags/${id}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: QUERY_KEY(companyId) }),
   })
 }
@@ -56,7 +55,7 @@ export function useSetTaskTags(taskId: string | null) {
   return useMutation({
     mutationFn: async (tagIds: string[]) => {
       if (!taskId) return
-      await unwrap(setTaskTags(taskId, tagIds))
+      await apiSend('PUT', `/api/tasks/${taskId}/tags`, { tag_ids: tagIds })
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['task_tags', taskId] }),
   })

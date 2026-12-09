@@ -7,7 +7,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 
-import { signUp } from '@/server/actions/auth'
+import { signUp } from '@/lib/auth'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -51,7 +51,7 @@ export function Signup() {
       return
     }
     if (!result.data.needsConfirmation) {
-      // Email confirmation is off (e.g. local Supabase): already signed in.
+      // No email confirmation on a local install: already signed in.
       router.replace('/dashboard')
       router.refresh()
       return

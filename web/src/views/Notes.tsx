@@ -28,8 +28,7 @@ import {
 
 import { useAllTasks } from '@/hooks/useTasks'
 import { useAllProjectRows } from '@/hooks/useProjects'
-import { uploadNoteImage } from '@/server/actions/data'
-import { unwrap } from '@/lib/api'
+import { apiUpload } from '@/lib/api'
 import { useUiStore } from '@/stores/uiStore'
 import { useCompanies } from '@/hooks/useCompanies'
 import { useNotesStore, NOTES_GLOBAL_SCOPE } from '@/stores/notesStore'
@@ -207,7 +206,7 @@ function NotesForScope({ scope }: { scope: string }) {
     try {
       const formData = new FormData()
       formData.append('file', file)
-      const publicUrl = await unwrap(uploadNoteImage(formData))
+      const { url: publicUrl } = await apiUpload<{ url: string }>('/api/notes/images', formData)
       const alt = file.name ? file.name.replace(/\.[^.]+$/, '') : 'pasted image'
       editor.chain().focus().setImage({ src: publicUrl, alt }).run()
     } catch (err) {

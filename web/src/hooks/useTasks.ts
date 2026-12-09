@@ -1,14 +1,7 @@
 'use client'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiGet, unwrap } from '@/lib/api'
-import {
-  createTask,
-  deleteTask,
-  moveTask,
-  rebalanceColumn as rebalanceColumnAction,
-  updateTask,
-} from '@/server/actions/data'
+import { apiGet, apiSend } from '@/lib/api'
 import type { Task, TaskInput, TaskStatus, TaskUpdate } from '@/lib/types'
 
 export type { Task, TaskInput, TaskPriority, TaskStatus } from '@/lib/types'
@@ -40,7 +33,7 @@ export function useCreateTask(projectId: string) {
   const qc = useQueryClient()
 
   return useMutation({
-    mutationFn: (input: TaskInput) => unwrap(createTask(projectId, input)),
+    mutationFn: (input: TaskInput) => apiSend<Task>('POST', '/api/tasks', { ...input, project_id: projectId }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: taskQueryKey(projectId) })
       qc.invalidateQueries({ queryKey: DASHBOARD_QUERY_KEY })
@@ -52,7 +45,8 @@ export function useUpdateTask(projectId: string) {
   const qc = useQueryClient()
 
   return useMutation({
-    mutationFn: (update: TaskUpdate) => unwrap(updateTask(update)),
+    mutationFn: ({ id, ...values }: TaskUpdate) =>
+      apiSend<Task>('PATCH', `/api/tasks/${id}`, values),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: taskQueryKey(projectId) })
       qc.invalidateQueries({ queryKey: DASHBOARD_QUERY_KEY })
@@ -64,7 +58,7 @@ export function useDeleteTask(projectId: string) {
   const qc = useQueryClient()
 
   return useMutation({
-    mutationFn: (id: string) => unwrap(deleteTask(id)),
+    mutationFn: (id: string) => apiSend('DELETE', `/api/tasks/${id}`),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: taskQueryKey(projectId) })
       qc.invalidateQueries({ queryKey: DASHBOARD_QUERY_KEY })
@@ -77,7 +71,7 @@ export function useMoveTask(sourceProjectId: string) {
 
   return useMutation({
     mutationFn: ({ taskId, targetProjectId }: { taskId: string; targetProjectId: string }) =>
-      unwrap(moveTask(taskId, targetProjectId)),
+      apiSend<Task>('PATCH', `/api/tasks/${taskId}`, { project_id: targetProjectId }),
     onSuccess: (_data, { targetProjectId }) => {
       qc.invalidateQueries({ queryKey: taskQueryKey(sourceProjectId) })
       qc.invalidateQueries({ queryKey: taskQueryKey(targetProjectId) })
@@ -97,5 +91,5 @@ export async function rebalanceColumn(
   _status: TaskStatus,
   orderedIds: string[],
 ) {
-  await unwrap(rebalanceColumnAction(projectId, orderedIds))
+  await apiSend('POST', '/api/tasks/rebalance', { project_id: projectId, ordered_ids: orderedIds })
 }

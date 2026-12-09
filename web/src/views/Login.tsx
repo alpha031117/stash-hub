@@ -7,7 +7,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 
-import { signIn } from '@/server/actions/auth'
+import { signIn } from '@/lib/auth'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -35,7 +35,7 @@ type FormValues = z.infer<typeof schema>
 
 export function Login() {
   const router = useRouter()
-  // Set by /auth/callback when an email link is invalid or expired.
+  // Set by links that redirect here with ?error=…
   const linkError = useSearchParams().get('error')
   const [serverError, setServerError] = useState<string | null>(linkError)
 
