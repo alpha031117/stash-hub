@@ -11,6 +11,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from psycopg import errors as pg
 
+from app.auth import SESSION_COOKIE
+
 log = logging.getLogger("stashhub")
 
 
@@ -20,8 +22,14 @@ def _json(status: int, message: str) -> JSONResponse:
 
 def install(app: FastAPI) -> None:
     @app.exception_handler(HTTPException)
-    async def http_error(_req: Request, exc: HTTPException):
-        return _json(exc.status_code, str(exc.detail))
+    async def http_error(req: Request, exc: HTTPException):
+        res = _json(exc.status_code, str(exc.detail))
+        # A 401 means the session cookie is missing or dead. Drop a dead one, or
+        # proxy.ts (which only checks that the cookie exists) keeps bouncing
+        # /login back to /dashboard, which 401s again: a reload loop.
+        if exc.status_code == 401 and SESSION_COOKIE in req.cookies:
+            res.delete_cookie(SESSION_COOKIE, path="/")
+        return res
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_req: Request, exc: RequestValidationError):
