@@ -5,9 +5,12 @@ type FilterState = {
   search: string
   priorities: TaskPriority[]
   tagIds: string[]
+  /** Git branch the tasks are worked on (set by the stash CLI). */
+  branch: string | null
   setSearch: (s: string) => void
   togglePriority: (p: TaskPriority) => void
   toggleTag: (id: string) => void
+  setBranch: (branch: string | null) => void
   reset: () => void
 }
 
@@ -15,6 +18,7 @@ export const useFilterStore = create<FilterState>((set) => ({
   search: '',
   priorities: [],
   tagIds: [],
+  branch: null,
   setSearch: (search) => set({ search }),
   togglePriority: (p) =>
     set((s) => ({
@@ -28,5 +32,6 @@ export const useFilterStore = create<FilterState>((set) => ({
         ? s.tagIds.filter((x) => x !== id)
         : [...s.tagIds, id],
     })),
-  reset: () => set({ search: '', priorities: [], tagIds: [] }),
+  setBranch: (branch) => set({ branch }),
+  reset: () => set({ search: '', priorities: [], tagIds: [], branch: null }),
 }))

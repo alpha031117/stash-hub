@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
 import { ProjectMemorySheet } from '@/components/projects/ProjectMemorySheet'
 import { PlanDialog } from '@/components/projects/PlanDialog'
+import { ProjectGithubSummary } from '@/components/projects/ProjectGithubSummary'
 
 export function ProjectDetail() {
   const { projectId } = useParams<{ projectId: string }>()
@@ -105,6 +106,8 @@ export function ProjectDetail() {
           </Button>
         </div>
       )}
+
+      <ProjectGithubSummary projectId={projectId} />
 
       <Board projectId={projectId} />
 

@@ -39,6 +39,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { BranchChip, PrChip } from '@/components/kanban/GitLinks'
 
 const schema = z.object({
   title: z.string().min(1, 'Required'),
@@ -204,6 +205,16 @@ export function TaskDialog({
         {/* Pinned header */}
         <SheetHeader className="px-5 pt-5 pb-4 border-b shrink-0">
           <SheetTitle>{isEdit ? 'Edit task' : 'New task'}</SheetTitle>
+          {(task?.branch || task?.pr_url) && (
+            // Set by Claude through the stash CLI (branch when work starts, PR when it opens).
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              {task.branch && <BranchChip branch={task.branch} />}
+              <PrChip task={task} />
+              {task.pr_state === 'merged' && task.pr_merged_at && (
+                <span className="text-xs text-muted-foreground">merged {new Date(task.pr_merged_at).toLocaleDateString()}</span>
+              )}
+            </div>
+          )}
         </SheetHeader>
 
         <Form {...form}>
