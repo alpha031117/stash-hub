@@ -149,6 +149,16 @@ function norm(p) {
   return String(p ?? '').replace(/\\/g, '/').toLowerCase()
 }
 
+// What stash.mjs prints after a board change or a memory write.
+const CLI_TASK_OUTPUT = /^(?:Updated task|Created task|Created done task|Marked task) [0-9a-f]{8}\b|is already done and linked to PR #\d+/m
+const CLI_MEMORY_OUTPUT = /^Saved memory entry to .*memory\.md/m
+
+function resultText(content) {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) return content.map((c) => (typeof c?.text === 'string' ? c.text : '')).join('\n')
+  return ''
+}
+
 /** The `stash` skill's CLI, if installed for this user. */
 function stashCli() {
   const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
@@ -166,6 +176,7 @@ function stop(input) {
   let lastWork = -1
   let lastMemory = -1
   let lastTask = -1
+  const shellCalls = new Map() // tool_use id → position n, for shell commands only
   for (const line of transcript.split('\n')) {
     if (!line.trim()) continue
     let rec
@@ -175,7 +186,23 @@ function stop(input) {
       continue
     }
     const content = rec?.message?.content
-    if (rec?.type !== 'assistant' || !Array.isArray(content)) continue
+    if (!Array.isArray(content)) continue
+
+    // Tool results: recognise the stash CLI by what it prints, so an update
+    // run through an alias or a script still counts. Only shell results count,
+    // so reading or editing stash.mjs itself can't match.
+    if (rec.type === 'user') {
+      for (const item of content) {
+        if (item?.type !== 'tool_result' || !shellCalls.has(item.tool_use_id)) continue
+        const at = shellCalls.get(item.tool_use_id)
+        const text = resultText(item.content)
+        if (CLI_TASK_OUTPUT.test(text)) lastTask = Math.max(lastTask, at)
+        if (CLI_MEMORY_OUTPUT.test(text)) lastMemory = Math.max(lastMemory, at)
+      }
+      continue
+    }
+
+    if (rec.type !== 'assistant') continue
     for (const item of content) {
       if (item?.type !== 'tool_use') continue
       n += 1
@@ -185,11 +212,14 @@ function stop(input) {
         if (target.endsWith('.stashhub/memory.md')) lastMemory = n
         else if (!target.includes('/.stashhub/')) lastWork = n
       } else if (SHELL_TOOLS.has(item.name)) {
+        shellCalls.set(item.id, n)
         const cmd = norm(inp.command)
-        // A shell append, or the `stash` skill's CLI (`stash.mjs memory-add`).
-        if (/memory\.md|stash\.mjs["']?\s+memory-add/.test(cmd)) lastMemory = n
-        // A StashHub board update through the `stash` skill's CLI.
-        if (/stash\.mjs["']?\s+(task-update|task-create|pr-done)/.test(cmd)) lastTask = n
+        // The command names the stash CLI anywhere (also via an alias such as
+        // `S="node …/stash.mjs"; $S task-update …`) plus a subcommand.
+        const usesCli = cmd.includes('stash.mjs')
+        // A shell append to memory.md, or `stash.mjs memory-add`.
+        if (/memory\.md/.test(cmd) || (usesCli && /\bmemory-add\b/.test(cmd))) lastMemory = n
+        if (usesCli && /\b(task-update|task-create|pr-done)\b/.test(cmd)) lastTask = n
       }
     }
   }
