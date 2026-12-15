@@ -1,10 +1,12 @@
 mod agent_setup;
 mod claude_code;
+mod github;
 mod google;
 mod project_memory;
 
 use agent_setup::{agent_cli_save_session, agent_github_mcp_setup, agent_setup_status};
 use claude_code::{cc_list_projects, cc_mavis_brain, cc_project_detail, cc_status};
+use github::{gh_pr_states, gh_token_clear, gh_token_set, gh_token_status};
 use google::{google_disconnect, google_exchange_code, google_fetch_meetings, google_is_connected};
 use project_memory::{pm_approve_plan, pm_draft_plan, pm_save_plan_draft, pm_setup, pm_status};
 
@@ -43,6 +45,10 @@ pub fn run() {
             agent_setup_status,
             agent_cli_save_session,
             agent_github_mcp_setup,
+            gh_token_status,
+            gh_token_set,
+            gh_token_clear,
+            gh_pr_states,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

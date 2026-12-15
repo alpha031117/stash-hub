@@ -1,6 +1,7 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 
 import { useAppUpdater } from '@/hooks/useAppUpdater'
+import { useMergeWatcher } from '@/hooks/useMergeWatcher'
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute'
 import { AppLayout } from '@/components/layout/AppLayout'
 import { AddToMavisDialog } from '@/components/AddToMavisDialog'
@@ -17,6 +18,8 @@ import { Chat } from '@/pages/Chat'
 
 function App() {
   useAppUpdater()
+  // Phase 5: close tasks whose PR merged (app-wide, independent of the page).
+  useMergeWatcher()
   return (
     <BrowserRouter>
       <Routes>

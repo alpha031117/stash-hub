@@ -103,6 +103,8 @@ The Stop hook checks both of these whenever project files changed. If either is 
 
 See [workflows/pr-merged.md](workflows/pr-merged.md). `stash pr-done --pr <url>` checks on GitHub that the PR really is merged, then marks **every task linked to that PR** done (or creates a done task when the fix had none).
 
+The StashHub desktop app also does this by itself: while it's open (and with a token saved in Settings → Claude agent setup → step 4), it checks linked PRs every few minutes and closes tasks whose PR merged. A PR closed without merging gets its task flagged with a blocker. So a task may already be done when you look; `pr-done` is still safe to run, since it changes nothing a second time.
+
 ## Rules
 
 - **Report outcomes:** tell the user every board change you make (task id, title, new status) in one line each.
