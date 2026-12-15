@@ -4,6 +4,14 @@ import { open as openUrl } from '@tauri-apps/plugin-shell'
 import { isTauri } from '@tauri-apps/api/core'
 import { useAuth } from '@/hooks/useAuth'
 import { useAgentSetupStatus, useConnectGithubMcp, useSignInCli } from '@/hooks/useAgentSetup'
+import { useQueryClient } from '@tanstack/react-query'
+import {
+  checkMergedPrs,
+  useGhTokenFromClaude,
+  useGhTokenStatus,
+  useMergeWatchStore,
+  useSaveGhToken,
+} from '@/hooks/useMergeWatcher'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -114,6 +122,7 @@ function CliSignIn({ again }: { again: boolean }) {
 
 function GithubConnect({ again }: { again: boolean }) {
   const connect = useConnectGithubMcp()
+  const saveForApp = useSaveGhToken()
   const [token, setToken] = useState('')
   const [readOnly, setReadOnly] = useState(false)
   const [open, setOpen] = useState(!again)
@@ -134,6 +143,7 @@ function GithubConnect({ again }: { again: boolean }) {
       onSubmit={async (e) => {
         e.preventDefault()
         await connect.mutateAsync({ token, readOnly })
+        await saveForApp.mutateAsync(token)
         setToken('')
         setOpen(false)
       }}
@@ -197,20 +207,65 @@ function GithubConnect({ again }: { again: boolean }) {
         Read-only: Claude can check PRs but not open or comment on them
       </label>
       <p className="text-xs text-muted-foreground">
-        Claude Code stores the token in its user config (<code>~/.claude.json</code>), like any MCP server's credentials.
+        One token for both: Claude Code keeps it in its user config (<code>~/.claude.json</code>), and StashHub keeps a
+        copy in Windows Credential Manager to close tasks when their PR merges.
       </p>
-      <Button type="submit" size="sm" disabled={!token.trim() || connect.isPending}>
-        {connect.isPending && <Loader2 className="size-3.5 animate-spin" />}
+      <Button type="submit" size="sm" disabled={!token.trim() || connect.isPending || saveForApp.isPending}>
+        {(connect.isPending || saveForApp.isPending) && <Loader2 className="size-3.5 animate-spin" />}
         Connect GitHub
       </Button>
       {connect.error && <p className="text-xs text-destructive">{String(connect.error)}</p>}
+      {saveForApp.error && <p className="text-xs text-destructive">{String(saveForApp.error)}</p>}
     </form>
+  )
+}
+
+/** Inside step 3: StashHub's own use of the token (closing tasks when PRs merge). */
+function AutoCloseStatus() {
+  const qc = useQueryClient()
+  const token = useGhTokenStatus()
+  const fromClaude = useGhTokenFromClaude()
+  const watch = useMergeWatchStore()
+
+  if (!token.data) return null
+  if (!token.data.set) {
+    return (
+      <div className="space-y-1">
+        <Button variant="outline" size="sm" onClick={() => fromClaude.mutate()} disabled={fromClaude.isPending}>
+          {fromClaude.isPending && <Loader2 className="size-3.5 animate-spin" />}
+          Let StashHub use this token too
+        </Button>
+        <p className="text-xs text-muted-foreground">So it can close tasks when their PR merges, with no Claude session.</p>
+        {fromClaude.error && <p className="text-xs text-destructive">{String(fromClaude.error)}</p>}
+      </div>
+    )
+  }
+
+  const last = watch.lastCheckedAt ? new Date(watch.lastCheckedAt).toLocaleTimeString() : null
+  const result = watch.lastResult
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-muted-foreground">
+        {watch.running
+          ? 'Checking PRs…'
+          : last
+            ? `Last PR check ${last}: ${result?.checkedPrs ?? 0} open PR(s)${result?.merged ? `, ${result.merged} task(s) closed` : ''}${result?.closed ? `, ${result.closed} flagged (PR closed)` : ''}.`
+            : 'PRs not checked yet.'}
+      </p>
+      {watch.error && <p className="text-xs text-destructive">{watch.error}</p>}
+      <Button variant="outline" size="sm" onClick={() => checkMergedPrs(qc)} disabled={watch.running}>
+        <RefreshCw className={watch.running ? 'size-3.5 animate-spin' : 'size-3.5'} />
+        Check PRs now
+      </Button>
+    </div>
   )
 }
 
 export function ClaudeAgentSetupCard() {
   const status = useAgentSetupStatus()
   const s = status.data
+  const appToken = useGhTokenStatus().data
+  const githubDone = !!s?.githubMcp && !!appToken?.set
 
   return (
     <Card>
@@ -280,14 +335,17 @@ export function ClaudeAgentSetupCard() {
             <Step
               n={3}
               icon={GitPullRequest}
-              title="GitHub access (GitHub MCP)"
-              done={s.githubMcp}
+              title="GitHub access"
+              done={githubDone}
               detail={
-                s.githubMcp
-                  ? 'Connected. Claude can read pull requests (including private repos) and confirm merges.'
-                  : 'Needed to check pull requests on private repos and to close tasks when their PR merges.'
+                githubDone
+                  ? `Connected as ${appToken?.login}. Claude can read pull requests (including private repos) and confirm merges, and StashHub checks linked PRs every 5 minutes and closes tasks when they merge.`
+                  : s.githubMcp
+                    ? 'Claude is connected. StashHub needs the same token to close tasks when their PR merges.'
+                    : 'One token lets Claude check pull requests (including private repos) and lets StashHub close tasks when their PR merges.'
               }
             >
+              {s.githubMcp && <AutoCloseStatus />}
               {s.claudeInstalled && <GithubConnect key={String(s.githubMcp)} again={s.githubMcp} />}
             </Step>
 
