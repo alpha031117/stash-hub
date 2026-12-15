@@ -21,6 +21,17 @@ stash task-update 3f9c2a1b --status in_progress
 
 Moving a task puts it at the bottom of its new column and keeps `completed_at` in step, as the StashHub board does.
 
+## Branch and PR
+
+Each task records the branch it's worked on and the PR that delivers it, as fields (not description text):
+
+- **Branch:** set automatically when a task moves to `in_progress` (or is created there) on any branch except the repo's default branch. Create or switch to the work branch *before* starting the task. Override with `--branch <name>`; `--branch` alone uses the current branch; `--branch ""` clears it; `--no-branch` skips the automatic one.
+- **PR:** link it when the PR opens: `task-update <id> --status review --pr <url or number>`. A number is resolved against `origin`. State starts as `open`; use `--pr-state draft` for a draft PR. `pr-done` sets `merged` and the merge time.
+- **One PR, several tasks:** link the same PR to each task. `pr-done` closes all of them.
+- `stash tasks --branch` lists the tasks on the current branch; `stash task <id>` shows both fields.
+
+If the database doesn't have these fields yet (migration `0007_task_github_links.sql` not applied), the CLI says so once, keeps the PR link in the description, and carries on.
+
 ## Create a task
 
 Create one when the user asks for work that has no task yet, or when you find follow-up work worth tracking (a bug you noticed, a TODO you are leaving):
@@ -41,7 +52,7 @@ For follow-ups you discovered (not asked for), create them in `backlog` and ment
 ## Update a task
 
 ```bash
-stash task-update 3f9c2a1b --status review --append "PR: https://github.com/o/r/pull/42"
+stash task-update 3f9c2a1b --status review --pr https://github.com/o/r/pull/42
 stash task-update 3f9c2a1b --blockers "Waiting on API key from client"
 stash task-update 3f9c2a1b --blockers ""     # clear blockers
 stash task-update 3f9c2a1b --priority high --due 2026-12-20
@@ -55,7 +66,7 @@ stash task-update 3f9c2a1b --priority high --due 2026-12-20
 | Situation | Status |
 |---|---|
 | Started work | `in_progress` |
-| PR opened, waiting for review or merge | `review` (append the PR link) |
+| PR opened, waiting for review or merge | `review`, with `--pr <url>` |
 | PR merged | `done`, via `pr-done` ([pr-merged.md](pr-merged.md)) |
 | Finished without a PR (direct commit, research, config) | `done` |
 | Abandoned or deferred by the user | back to `todo` or `backlog`, with a note appended |

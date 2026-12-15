@@ -20,6 +20,12 @@ export type Task = {
   updated_at: string
   completed_at: string | null
   blockers: string | null
+  // GitHub links (migration 0007), written by the stash CLI; optional until it's applied.
+  branch?: string | null
+  pr_url?: string | null
+  pr_number?: number | null
+  pr_state?: 'open' | 'draft' | 'merged' | 'closed' | null
+  pr_merged_at?: string | null
 }
 
 export type TaskInput = {

@@ -40,18 +40,23 @@ folder, its repo URL vs git origin, or a unique project named like the folder or
 
 Tasks:
   tasks [--status todo,in_progress] [--all]         list tasks (default: not done)
+        [--branch [name]]                           only tasks on a branch (bare: the current one)
   task <id>                                         show one task (id or its first 8 chars)
   task-create --title <t> [--description <d>] [--status <s>] [--priority <p>]
-              [--due YYYY-MM-DD] [--blockers <b>]
+              [--due YYYY-MM-DD] [--blockers <b>] [--branch [name]] [--pr <url|n>]
   task-update <id> [--status <s>] [--title <t>] [--description <d>] [--append <text>]
               [--priority <p>] [--due YYYY-MM-DD] [--blockers <b>]
-  pr-done --pr <url|number> [--task <id>] [--summary <text>] [--priority <p>]
+              [--branch [name]] [--pr <url|n>] [--pr-state <state>]
+              Starting work (status in_progress) records the current git branch unless
+              it's the default branch; --no-branch skips that. --branch "" clears it.
+  pr-done --pr <url|number> [--task <id>[,<id>…]] [--summary <text>] [--priority <p>]
           [--merged-at <ISO time> --title <t>]      verify the PR is merged, then mark the
           [--merged-confirmed --title <t>]          task done (or create a done task).
                                                     --merged-at: merge verified with the GitHub
-                                                    MCP; --merged-confirmed: the user said so
+                                                    MCP; --merged-confirmed: the user said so.
+                                                    Closes every task linked to the PR.
 
-Statuses: ${STATUSES.join(', ')}   Priorities: ${PRIORITIES.join(', ')}
+Statuses: ${STATUSES.join(', ')}   Priorities: ${PRIORITIES.join(', ')}   PR states: open, draft, merged, closed
 Add --project <name|id> to any project command to override folder detection.
 
 Claude Code hooks (installed in ~/.claude/settings.json by npm run skill:install):
@@ -175,7 +180,7 @@ async function session() {
   const cfg = config()
   let s = readJson(SESSION_PATH)
   if (!s?.refresh_token) {
-    throw new UserError(`Not signed in to StashHub. In your own terminal run:\n  node "${process.argv[1]}" login`)
+    throw new UserError(`Not signed in to StashHub. Sign Claude in from StashHub → Settings → Claude agent setup, or in your own terminal run:\n  node "${process.argv[1]}" login`)
   }
   if (!s.expires_at || s.expires_at - 60 < Date.now() / 1000) {
     try {
@@ -184,7 +189,7 @@ async function session() {
       // Another session (e.g. the other account's hook) may have just rotated it.
       const latest = readJson(SESSION_PATH)
       if (latest?.refresh_token !== s.refresh_token && latest?.expires_at - 60 > Date.now() / 1000) return { cfg, s: latest }
-      throw new UserError(`StashHub session expired. In your own terminal run:\n  node "${process.argv[1]}" login`)
+      throw new UserError(`StashHub session expired. Sign Claude in again from StashHub → Settings → Claude agent setup, or in your own terminal run:\n  node "${process.argv[1]}" login`)
     }
     writeJson(SESSION_PATH, s)
   }
@@ -561,6 +566,10 @@ function memoryEntries(text) {
 
 // ---------------------------------------------------------------- tasks
 
+const PR_STATES = ['open', 'draft', 'merged', 'closed']
+// Added by migration 0007_task_github_links.sql.
+const GITHUB_COLS = ['branch', 'pr_url', 'pr_number', 'pr_state', 'pr_merged_at']
+
 async function projectTasks(projectId) {
   return api('GET', `tasks?project_id=eq.${projectId}&select=*&order=position`)
 }
@@ -581,18 +590,93 @@ async function bottomPosition(projectId, status) {
   return Number(rows[0]?.position ?? 0) + 1000
 }
 
+/** The checked-out branch, or null when detached. */
+function currentBranch() {
+  const b = git(process.cwd(), ['rev-parse', '--abbrev-ref', 'HEAD'])
+  return b && b !== 'HEAD' ? b : null
+}
+
+/** The repo's default branch (origin/HEAD), e.g. "main". */
+function defaultBranch() {
+  const ref = git(process.cwd(), ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
+  return ref ? ref.replace(/^origin\//, '') : null
+}
+
+/** Branch to record when work starts: the current one, unless it's the default branch. */
+function workBranch() {
+  const b = currentBranch()
+  return b && b !== defaultBranch() ? b : null
+}
+
+/** --branch <name> → name; bare --branch → current branch; --branch "" → clear. */
+function branchArg(flags) {
+  if (flags.branch === undefined) return undefined
+  if (flags.branch === true) {
+    const b = currentBranch()
+    if (!b) throw new UserError('Not on a branch (detached HEAD): pass --branch <name>.')
+    return b
+  }
+  return flags.branch.trim() || null
+}
+
+/** A PR from a GitHub URL or a number in a repo whose origin is on GitHub. */
+function prRef(arg) {
+  const m = String(arg).match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/)
+  if (m) return { owner: m[1], repo: m[2], number: Number(m[3]), url: `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}` }
+  if (/^#?\d+$/.test(String(arg))) {
+    const o = originRepo()
+    const number = Number(String(arg).replace('#', ''))
+    if (o) return { ...o, number, url: `https://github.com/${o.owner}/${o.repo}/pull/${number}` }
+  }
+  throw new UserError('--pr must be a GitHub PR URL, or a PR number inside a repo whose origin is on GitHub.')
+}
+
+let warnedNoGithubCols = false
+
+/**
+ * Insert or update a task. If migration 0007 isn't applied yet, the GitHub
+ * columns are dropped (the PR link then goes into the description, as before)
+ * and a one-time note says what to apply.
+ */
+async function writeTask(method, query, row) {
+  try {
+    return await api(method, query, row)
+  } catch (err) {
+    const missingCol = err.status === 400 && /PGRST204|could not find the .* column/i.test(err.message)
+    if (!missingCol || !GITHUB_COLS.some((c) => c in row)) throw err
+    const fallback = { ...row }
+    for (const c of GITHUB_COLS) delete fallback[c]
+    if (row.pr_url && !(fallback.description ?? '').includes(row.pr_url)) {
+      fallback.description = `${fallback.description ? `${fallback.description.trimEnd()}\n\n` : ''}PR: ${row.pr_url}`
+    }
+    if (!warnedNoGithubCols) {
+      console.error('Note: branch/PR fields not saved: apply supabase/migrations/0007_task_github_links.sql (PR link kept in the description).')
+      warnedNoGithubCols = true
+    }
+    return api(method, query, fallback)
+  }
+}
+
 function taskLine(t) {
-  const extra = [t.priority !== 'medium' ? t.priority : null, t.due_date ? `due ${day(t.due_date)}` : null]
+  const extra = [
+    t.priority !== 'medium' ? t.priority : null,
+    t.due_date ? `due ${day(t.due_date)}` : null,
+    t.branch ? `branch ${t.branch}` : null,
+    t.pr_number ? `PR #${t.pr_number}${t.pr_state ? ` ${t.pr_state}` : ''}` : null,
+  ]
     .filter(Boolean)
     .join(', ')
   return `  ${short(t.id)}  [${t.status}] ${t.title}${extra ? `  (${extra})` : ''}`
 }
 
 function printTask(t) {
+  const pr = t.pr_url ? `#${t.pr_number ?? '?'} ${t.pr_state ?? ''}${t.pr_merged_at ? ` (merged ${day(t.pr_merged_at)})` : ''}  ${t.pr_url}` : '-'
   console.log(`${t.title}
   id:        ${t.id}
   status:    ${t.status}    priority: ${t.priority}
   due:       ${day(t.due_date) || '-'}    completed: ${day(t.completed_at) || '-'}
+  branch:    ${t.branch || '-'}
+  PR:        ${pr}
   blockers:  ${t.blockers || '-'}
   updated:   ${t.updated_at}
 ${t.description ? `\n${t.description}` : ''}`)
@@ -607,6 +691,20 @@ async function statusPatch(task, to, completedAt) {
   return patch
 }
 
+/** Fields for --pr / --pr-state. */
+function prFields(flags, existing) {
+  const out = {}
+  if (flags.pr !== undefined) {
+    if (flags.pr === true) throw new UserError('--pr needs a PR URL or number.')
+    const ref = prRef(flags.pr)
+    out.pr_url = ref.url
+    out.pr_number = ref.number
+    if (!existing?.pr_state || existing.pr_url !== ref.url) out.pr_state = 'open'
+  }
+  if (flags['pr-state'] !== undefined) out.pr_state = oneOf(flags['pr-state'], PR_STATES, '--pr-state')
+  return out
+}
+
 async function cmdTasks(flags) {
   const { project } = await resolveProject(flags)
   let tasks = await projectTasks(project.id)
@@ -614,7 +712,9 @@ async function cmdTasks(flags) {
     const want = flags.status.split(',').map((s) => oneOf(s.trim(), STATUSES, 'status'))
     tasks = tasks.filter((t) => want.includes(t.status))
   } else if (!flags.all) tasks = tasks.filter((t) => t.status !== 'done')
-  console.log(`${project.name}: ${tasks.length} task(s)`)
+  const branch = branchArg(flags)
+  if (branch !== undefined) tasks = tasks.filter((t) => (t.branch ?? null) === branch)
+  console.log(`${project.name}: ${tasks.length} task(s)${branch ? ` on branch ${branch}` : ''}`)
   for (const s of STATUSES) for (const t of tasks.filter((x) => x.status === s)) console.log(taskLine(t))
 }
 
@@ -637,8 +737,12 @@ async function cmdTaskCreate(flags) {
     blockers: typeof flags.blockers === 'string' ? flags.blockers : null,
     position: await bottomPosition(project.id, status),
     completed_at: status === 'done' ? new Date().toISOString() : null,
+    ...prFields(flags),
   }
-  const [t] = await api('POST', 'tasks', row)
+  // Work that starts now is on the current branch (planned tasks get none).
+  const branch = branchArg(flags) ?? (['in_progress', 'review'].includes(status) && !flags['no-branch'] ? workBranch() : null)
+  if (branch) row.branch = branch
+  const [t] = await writeTask('POST', 'tasks', row)
   console.log(`Created task ${short(t.id)} in ${project.name}:`)
   console.log(taskLine(t))
 }
@@ -646,7 +750,8 @@ async function cmdTaskCreate(flags) {
 async function cmdTaskUpdate(positional, flags) {
   const { project } = await resolveProject(flags)
   const task = await findTask(project.id, positional[0])
-  const patch = await statusPatch(task, oneOf(flags.status, STATUSES, 'status'))
+  const to = oneOf(flags.status, STATUSES, 'status')
+  const patch = await statusPatch(task, to)
   if (typeof flags.title === 'string') patch.title = flags.title
   if (typeof flags.description === 'string') patch.description = flags.description
   if (typeof flags.append === 'string') {
@@ -656,8 +761,26 @@ async function cmdTaskUpdate(positional, flags) {
   if (flags.priority !== undefined) patch.priority = oneOf(flags.priority, PRIORITIES, 'priority')
   if (flags.due !== undefined) patch.due_date = dateArg(flags.due, '--due')
   if (typeof flags.blockers === 'string') patch.blockers = flags.blockers || null
-  if (!Object.keys(patch).length) throw new UserError('Nothing to update: pass --status, --title, --description, --append, --priority, --due or --blockers.')
-  const [t] = await api('PATCH', `tasks?id=eq.${task.id}`, patch)
+  Object.assign(patch, prFields(flags, task))
+
+  const branch = branchArg(flags)
+  if (branch !== undefined) patch.branch = branch
+  else if (to === 'in_progress' && !task.branch && !flags['no-branch']) {
+    // Starting work: remember which branch it happens on.
+    const b = workBranch()
+    if (b) patch.branch = b
+  }
+
+  if (!Object.keys(patch).length) {
+    if (to) {
+      // Re-confirming the current status is fine (agents do it); say so and succeed.
+      console.log(`Task ${short(task.id)} is already ${to}:`)
+      console.log(taskLine(task))
+      return
+    }
+    throw new UserError('Nothing to update: pass --status, --title, --description, --append, --priority, --due, --blockers, --branch, --pr or --pr-state.')
+  }
+  const [t] = await writeTask('PATCH', `tasks?id=eq.${task.id}`, patch)
   console.log(`Updated task ${short(t.id)}:`)
   console.log(taskLine(t))
 }
@@ -684,20 +807,18 @@ function originRepo() {
   }
 }
 
-/** Returns { number, url, title, merged, mergedAt } or throws when it can't tell. */
+/** Returns { number, url, title, merged, mergedAt, branch } or throws when it can't tell. */
 async function lookupPr(prArg) {
-  const m = String(prArg).match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/)
-  const ref = m ? { owner: m[1], repo: m[2], number: Number(m[3]) } : /^#?\d+$/.test(prArg) ? { ...originRepo(), number: Number(String(prArg).replace('#', '')) } : null
-  if (!ref?.number || !ref.owner) throw new UserError('--pr must be a GitHub PR URL, or a number inside a repo whose origin is on GitHub.')
+  const ref = prRef(prArg)
 
   if (hasGh()) {
     const out = execFileSync(
       'gh',
-      ['pr', 'view', String(ref.number), '--repo', `${ref.owner}/${ref.repo}`, '--json', 'number,url,title,state,mergedAt'],
+      ['pr', 'view', String(ref.number), '--repo', `${ref.owner}/${ref.repo}`, '--json', 'number,url,title,state,mergedAt,headRefName'],
       { encoding: 'utf8' },
     )
     const pr = JSON.parse(out)
-    return { number: pr.number, url: pr.url, title: pr.title, merged: pr.state === 'MERGED', mergedAt: pr.mergedAt }
+    return { number: pr.number, url: pr.url, title: pr.title, merged: pr.state === 'MERGED', mergedAt: pr.mergedAt, branch: pr.headRefName }
   }
 
   const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN
@@ -708,12 +829,12 @@ async function lookupPr(prArg) {
     throw new UserError(
       `Could not check PR #${ref.number} on GitHub (${res.status}${res.status === 404 ? ', private repo?' : ''}). ` +
         'Check it with the GitHub MCP tool pull_request_read (method "get") and rerun with --merged-at <merged_at> --title "<PR title>". ' +
-        `No GitHub MCP in this session? Ask the user to run \`node "${process.argv[1]}" setup-github\` in their own terminal and restart Claude, ` +
+        `No GitHub MCP in this session? Ask the user to connect GitHub in StashHub → Settings → Claude agent setup (or run \`node "${process.argv[1]}" setup-github\` in their own terminal) and restart Claude, ` +
         'or, if they confirm the PR is merged, rerun with --merged-confirmed --title "<PR title>".',
     )
   }
   const pr = await res.json()
-  return { number: pr.number, url: pr.html_url, title: pr.title, merged: !!pr.merged, mergedAt: pr.merged_at }
+  return { number: pr.number, url: pr.html_url, title: pr.title, merged: !!pr.merged, mergedAt: pr.merged_at, branch: pr.head?.ref }
 }
 
 async function cmdPrDone(flags) {
@@ -730,12 +851,8 @@ async function cmdPrDone(flags) {
     if (verifiedAt !== undefined && (typeof verifiedAt !== 'string' || Number.isNaN(Date.parse(verifiedAt)))) {
       throw new UserError('--merged-at must be the PR\'s merged_at time (ISO 8601), e.g. 2026-12-15T09:30:00Z.')
     }
-    const m = String(flags.pr).match(/pull\/(\d+)/)
-    const number = m ? Number(m[1]) : Number(String(flags.pr).replace('#', ''))
-    const origin = originRepo()
-    const url = m ? String(flags.pr) : origin ? `https://github.com/${origin.owner}/${origin.repo}/pull/${number}` : null
-    if (!number || !url) throw new UserError('--pr must be the PR URL here (e.g. https://github.com/owner/repo/pull/42).')
-    pr = { number, url, title: flags.title, merged: true, mergedAt: new Date(verifiedAt ?? Date.now()).toISOString() }
+    const ref = prRef(flags.pr)
+    pr = { number: ref.number, url: ref.url, title: flags.title, merged: true, mergedAt: new Date(verifiedAt ?? Date.now()).toISOString(), branch: branchArg(flags) ?? null }
   } else {
     pr = await lookupPr(flags.pr)
     if (!pr.merged) {
@@ -744,23 +861,24 @@ async function cmdPrDone(flags) {
   }
 
   const note = `PR #${pr.number} merged ${day(pr.mergedAt)}: ${pr.url}${typeof flags.summary === 'string' ? `\n${flags.summary}` : ''}`
-  const tasks = await projectTasks(project.id)
-  const target = flags.task ? await findTask(project.id, flags.task) : tasks.find((t) => (t.description ?? '').includes(pr.url))
+  const linkFields = { pr_url: pr.url, pr_number: pr.number, pr_state: 'merged', pr_merged_at: pr.mergedAt }
 
-  if (target) {
-    // The review step may already have added "PR: <url>"; only the merge note counts.
-    const already = (target.description ?? '').includes(`PR #${pr.number} merged`)
-    const patch = await statusPatch(target, 'done', pr.mergedAt)
-    if (!already) patch.description = target.description ? `${target.description.trimEnd()}\n\n${note}` : note
-    if (!Object.keys(patch).length) {
-      console.log(`Task ${short(target.id)} is already done and linked to PR #${pr.number}. Nothing to change.`)
-      return
+  // Every task delivered by this PR: those named with --task (comma-separated),
+  // those linked to it (pr_url), and older ones that only mention it in text.
+  const tasks = await projectTasks(project.id)
+  const targets = new Map()
+  if (typeof flags.task === 'string') {
+    for (const id of flags.task.split(',').map((s) => s.trim()).filter(Boolean)) {
+      const t = await findTask(project.id, id)
+      targets.set(t.id, t)
     }
-    const [t] = await api('PATCH', `tasks?id=eq.${target.id}`, patch)
-    console.log(`Marked task ${short(t.id)} done (PR #${pr.number}):`)
-    console.log(taskLine(t))
-  } else {
-    const [t] = await api('POST', 'tasks', {
+  }
+  for (const t of tasks) {
+    if (t.pr_url === pr.url || (t.description ?? '').includes(pr.url)) targets.set(t.id, t)
+  }
+
+  if (!targets.size) {
+    const row = {
       project_id: project.id,
       title: pr.title,
       description: note,
@@ -768,9 +886,28 @@ async function cmdPrDone(flags) {
       priority: oneOf(flags.priority, PRIORITIES, 'priority') ?? 'medium',
       position: await bottomPosition(project.id, 'done'),
       completed_at: pr.mergedAt ?? new Date().toISOString(),
-    })
+      ...linkFields,
+    }
+    if (pr.branch) row.branch = pr.branch
+    const [t] = await writeTask('POST', 'tasks', row)
     console.log(`Created done task ${short(t.id)} for PR #${pr.number}:`)
     console.log(taskLine(t))
+  } else {
+    for (const target of targets.values()) {
+      const linked = target.pr_url === pr.url && target.pr_state === 'merged'
+      const noted = (target.description ?? '').includes(`PR #${pr.number} merged`)
+      const patch = await statusPatch(target, 'done', pr.mergedAt)
+      if (!linked) Object.assign(patch, linkFields)
+      if (!target.branch && pr.branch) patch.branch = pr.branch
+      if (!noted) patch.description = target.description ? `${target.description.trimEnd()}\n\n${note}` : note
+      if (!Object.keys(patch).length) {
+        console.log(`Task ${short(target.id)} is already done and linked to PR #${pr.number}. Nothing to change.`)
+        continue
+      }
+      const [t] = await writeTask('PATCH', `tasks?id=eq.${target.id}`, patch)
+      console.log(`Marked task ${short(t.id)} done (PR #${pr.number}):`)
+      console.log(taskLine(t))
+    }
   }
   console.log('Remember: save a memory entry (memory-add) if you have not already.')
 }
@@ -954,7 +1091,7 @@ async function cmdDoctor() {
       // reported below
     }
   }
-  row(!!who, `Signed in to StashHub${who ? ` as ${who}` : ''}`, `${self} login   (in your own terminal)`)
+  row(!!who, `Signed in to StashHub${who ? ` as ${who}` : ''}`, `StashHub → Settings → Claude agent setup, or ${self} login   (in your own terminal)`)
 
   const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
   let hooks = false
@@ -967,7 +1104,7 @@ async function cmdDoctor() {
   row(hooks, 'Session hooks installed (project auto-detection)', 'npm run skill:install (in project-hub)')
 
   const gh = githubMcpState()
-  row(gh === 'configured', 'GitHub MCP server configured', gh === 'no-claude' ? 'install Claude Code' : `${self} setup-github   (in your own terminal)`)
+  row(gh === 'configured', 'GitHub MCP server configured', gh === 'no-claude' ? 'install Claude Code' : `StashHub → Settings → Claude agent setup, or ${self} setup-github   (in your own terminal)`)
   const ghToken = !!(process.env.GH_TOKEN || process.env.GITHUB_TOKEN)
   console.log(`[info] Fallbacks for scripted PR checks: gh CLI ${hasGh() ? 'installed' : 'not installed'}, GH_TOKEN ${ghToken ? 'set' : 'not set'}`)
 

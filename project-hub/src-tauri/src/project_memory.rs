@@ -391,7 +391,7 @@ fn strip_fence(text: &str) -> String {
     t.to_string()
 }
 
-fn claude_command(home: Option<PathBuf>) -> Vec<PathBuf> {
+pub(crate) fn claude_command(home: Option<PathBuf>) -> Vec<PathBuf> {
     let mut candidates = vec![PathBuf::from("claude")];
     if let Some(h) = home {
         candidates.push(h.join(".local").join("bin").join(if cfg!(windows) { "claude.exe" } else { "claude" }));

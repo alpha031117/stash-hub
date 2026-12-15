@@ -66,7 +66,7 @@ src/
 
 ### Rust backend (`src-tauri/src/`)
 
-Three feature modules beyond the Tauri boilerplate: `google.rs`, `claude_code.rs` and `project_memory.rs`. Commands:
+Four feature modules beyond the Tauri boilerplate: `google.rs`, `claude_code.rs`, `project_memory.rs` and `agent_setup.rs`. Commands:
 
 | Command | Description |
 |---|---|
@@ -79,6 +79,9 @@ Three feature modules beyond the Tauri boilerplate: `google.rs`, `claude_code.rs
 | `cc_mavis_brain` | Parses the user's installed "Mavis" long-term-memory brain |
 | `pm_status` | Brief, hook status and memory entries for a linked project folder |
 | `pm_setup` | Writes `.stashhub/` into the folder and merges the Claude Code memory hooks |
+| `agent_setup_status` | Settings → Claude agent setup: is `claude` installed, are the stash skill and hooks present, is the CLI signed in, is the GitHub MCP server registered |
+| `agent_cli_save_session` | Writes `~/.stashhub/cli.json` and `cli-session.json` (the same format as `stash.mjs login`) |
+| `agent_github_mcp_setup` | Checks a GitHub token against `/user`, then replaces the user-scope `github` MCP server via `claude mcp add-json` (or `mcp add -H` as a fallback) |
 
 Google tokens are stored as JSON at `{app_data_dir}/google_tokens_{company_id}.json` (i.e. `%APPDATA%\StashHub\`). Adding new Tauri commands requires registering them in `lib.rs`'s `invoke_handler`.
 
@@ -119,10 +122,13 @@ Google tokens are stored as JSON at `{app_data_dir}/google_tokens_{company_id}.j
 - **Same rules as the board:** task creates and status changes follow `useTasks`/`Board` (bottom position = column max + 1000; `completed_at` is set or cleared when a task moves to or from done).
 - **`pr-done`:** marks a task done only for a merged PR. The agent should verify the merge with the GitHub MCP (`pull_request_read` with `method: "get"`) and pass `--merged-at <merged_at> --title`. Without that, the script checks by itself (`gh`, else the GitHub API with `GH_TOKEN`), and `--merged-confirmed` is reserved for the user's explicit word. It is idempotent via the `PR #N merged` note.
 - **GitHub MCP** (`stash.mjs setup-github`, which the user runs in their own terminal): adds GitHub's remote MCP server (`https://api.githubcopilot.com/mcp/`) at **user** scope with a fine-grained PAT. It validates the token against `/user` first and limits tools with `X-MCP-Toolsets` (default `context,repos,pull_requests,issues`), plus optional `X-MCP-Readonly`. It falls back to `claude mcp add --transport http -H …` if `add-json` fails on Windows. The Docker/OAuth variant is deliberately not used: it pins one callback port, so two concurrent sessions (the user's two accounts) would collide. `stash.mjs doctor` reports sign-in, hooks and GitHub MCP status.
-- **Auto-detection** (`detectProject`): a project is resolved from the folder without asking, in this order: `.stashhub/project.json` walking up, then `projects.local_path`, then `repo_url` vs `git remote origin` (compared as `owner/repo` only, because the user's remotes use SSH host aliases like `github-alphv:owner/repo`), then exactly one project whose name matches the folder name ignoring case and punctuation. Matches 2-4 link the folder on the spot (they write `.stashhub/project.json` and set `local_path` if it was empty). The project list is cached for 5 minutes in `~/.stashhub/projects-cache.json`.
+- **Auto-detection** (`detectProject`): a project is resolved from the folder without asking, in this order: `.stashhub/project.json` walking up, then `projects.local_path`, then `repo_url` vs `git remote origin` (compared as `owner/repo` only, because the user's remotes use SSH host aliases like `github-alphv:owner/repo`), then exactly one project whose name matches the folder name, then the repo name (both ignoring case and punctuation). Matches 2-5 link the folder on the spot (they write `.stashhub/project.json` and set `local_path` if it was empty). The project list is cached for 5 minutes in `~/.stashhub/projects-cache.json`.
 - **User-level hooks:** `install.mjs` merges `stash.mjs hook session-start` and `hook stop` into `~/.claude/settings.json` (backup `settings.json.stashhub-backup`; `--no-hooks` skips this). They stay silent outside StashHub projects and when signed out. Where StashHub's project-level hooks exist, they only add the project identity and open tasks, so brief and memory aren't injected twice. API calls in hooks time out after 4 seconds.
 - **One hook script:** `memory-hook.mjs` lives in `claude-skill/stash/scripts/`, is embedded by `project_memory.rs`, and accepts `STASHHUB_PROJECT_ROOT`.
 - **`memory-add`:** appends to the same `memory.md` as the hook. The hook's Stop check treats `stash.mjs memory-add` as a memory write.
+- **Branch and PR on tasks** (Phase 3, migration `0007_task_github_links.sql`): `branch`, `pr_url`, `pr_number`, `pr_state` (open, draft, merged, closed) and `pr_merged_at`. Moving a task to `in_progress` (or creating it there) records the current git branch unless it's the default branch (`origin/HEAD`). `--pr` links a PR, and a bare number is resolved against `origin`. `pr-done` closes **every** task linked to the PR (`pr_url` match, the legacy description match, or `--task a,b`), which is how several tasks share one PR. `writeTask` retries without these columns when PostgREST answers `PGRST204` (migration not applied) and keeps the PR link in the description.
+- **Stop-hook recognition:** a board or memory update counts when a shell command mentions `stash.mjs` plus a subcommand (aliases like `$S task-update` work), or when a shell result shows the CLI's output ("Updated task <id>", "Task <id> is already …", "Saved memory entry …"). Keep those output strings stable, or update `CLI_TASK_OUTPUT` in `memory-hook.mjs` with them.
+- **Settings → Claude agent setup** (`ClaudeAgentSetupCard`, `agent_setup.rs`): the in-app way to do the CLI steps. `useSignInCli` signs in with a **separate, non-persisted** supabase-js client and saves *that* session for the CLI. Never hand the app's own session to the CLI: Supabase rotates refresh tokens, so two holders of one token sign each other out. `claude` runs with `CREATE_NO_WINDOW` and the nested-session variables stripped. `cargo test --lib github_mcp_register_live -- --ignored` exercises registration against an isolated `CLAUDE_CONFIG_DIR`.
 - **Gotcha:** don't call `process.exit()` after a `fetch` in the CLI. On Windows it aborts Node with a libuv `UV_HANDLE_CLOSING` assertion; set `process.exitCode` instead.
 
 ## Environment variables

@@ -150,7 +150,7 @@ function norm(p) {
 }
 
 // What stash.mjs prints after a board change or a memory write.
-const CLI_TASK_OUTPUT = /^(?:Updated task|Created task|Created done task|Marked task) [0-9a-f]{8}\b|is already done and linked to PR #\d+/m
+const CLI_TASK_OUTPUT = /^(?:Updated task|Created task|Created done task|Marked task) [0-9a-f]{8}\b|is already done and linked to PR #\d+|^Task [0-9a-f]{8} is already /m
 const CLI_MEMORY_OUTPUT = /^Saved memory entry to .*memory\.md/m
 
 function resultText(content) {
