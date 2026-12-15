@@ -91,4 +91,4 @@ if (!argv.includes('--no-hooks')) {
 }
 
 const cliPath = path.join(dest, 'scripts', 'stash.mjs')
-console.log(`\nNext, in your own terminal:\n  1. Sign in to StashHub:        node "${cliPath}" login\n  2. Give Claude GitHub access:  node "${cliPath}" setup-github\n  3. Check everything:           node "${cliPath}" doctor`)
+console.log(`\nNext: open StashHub → Settings → Claude agent setup to sign Claude in and connect GitHub.\nOr, in your own terminal:\n  1. Sign in to StashHub:        node "${cliPath}" login\n  2. Give Claude GitHub access:  node "${cliPath}" setup-github\n  3. Check everything:           node "${cliPath}" doctor`)

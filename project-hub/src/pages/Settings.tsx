@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { useAuth } from '@/hooks/useAuth'
+import { ClaudeAgentSetupCard } from '@/components/settings/ClaudeAgentSetupCard'
 import { useUiStore } from '@/stores/uiStore'
 import { useCompanies } from '@/hooks/useCompanies'
 import {
@@ -363,6 +364,7 @@ export function Settings() {
       )}
 
       <ClaudeCodeCard />
+      <ClaudeAgentSetupCard />
       <MavisRagCard />
     </div>
   )

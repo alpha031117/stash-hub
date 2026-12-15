@@ -34,7 +34,7 @@ Use the **GitHub MCP server** (tools named `mcp__github__…`) for anything on G
 
 **No `mcp__github__` tools in this session:** GitHub MCP isn't set up. Tell the user once:
 
-> GitHub MCP isn't set up. In your own terminal run `node ~/.claude/skills/stash/scripts/stash.mjs setup-github`, then restart Claude.
+> GitHub MCP isn't set up. Connect GitHub in **StashHub → Settings → Claude agent setup** (step 3), or run `node ~/.claude/skills/stash/scripts/stash.mjs setup-github` in your own terminal. Then restart Claude.
 
 Never ask for, or handle, their GitHub token yourself. Until it's set up, `pr-done` falls back to `gh` or the public GitHub API, which only works for public repos. `stash doctor` shows what's configured.
 
@@ -57,7 +57,7 @@ Detection works from the current folder, in this order:
 
 A match on 2-5 links the folder (it writes `.stashhub/project.json`), so later sessions find it instantly. The output shows the brief, the latest memory entries, and the open and recently done tasks.
 
-- **Not signed in or not configured:** stop and ask the user to run the printed `login` command **in their own terminal**. Never ask for, type or handle their password yourself.
+- **Not signed in or not configured:** stop and ask the user to sign Claude in from **StashHub → Settings → Claude agent setup** (step 2), or to run the printed `login` command **in their own terminal**. Never ask for, type or handle their password yourself.
 - **Several projects could match** (same repo or same name): that is the only case where you ask. Offer just those names, then pass `--project "<name>"` to every command.
 - **No match:** ask which project it is, pass `--project "<name>"`, and suggest setting the project's repo URL or folder in StashHub so it's detected from then on.
 - **The brief lists requirement files:** read the ones relevant to the task before planning. Paths are relative to the project folder.
@@ -81,6 +81,8 @@ Before editing code, find the board task for this work. See [workflows/update-ta
 - None exists and the work is more than a quick question: create one in `in_progress`.
 - Unsure which task it is: ask, listing the 2-3 likeliest candidates with their short ids.
 
+**Branch:** moving a task to `in_progress` (or creating it there) records the git branch you're on, unless it's the repo's default branch. So switch to or create the work branch *first*, then start the task. If the work happens on another branch, pass `--branch <name>`.
+
 Note the task id and use it in the steps below.
 
 ### 3. Do the work
@@ -93,13 +95,13 @@ The Stop hook checks both of these whenever project files changed. If either is 
 
 1. Save memory, see [workflows/save-memory.md](workflows/save-memory.md).
 2. Update the task:
-   - **PR opened:** move it to `review` with the PR link (`task-update <id> --status review --append "PR: <url>"`).
+   - **PR opened:** move it to `review` and link the PR (`task-update <id> --status review --pr <url>`). This stores the PR on the task as data. If one PR delivers several tasks, link each of them.
    - **No PR (direct commit, or a non-code task):** move it to `done`.
    - **Blocked:** set `--blockers "<why>"` and leave the status as it is.
 
 ### 5. When the PR is merged
 
-See [workflows/pr-merged.md](workflows/pr-merged.md). `stash pr-done --pr <url> --task <id>` checks on GitHub that the PR really is merged, then marks the task done (or creates a done task when the fix had none).
+See [workflows/pr-merged.md](workflows/pr-merged.md). `stash pr-done --pr <url>` checks on GitHub that the PR really is merged, then marks **every task linked to that PR** done (or creates a done task when the fix had none).
 
 ## Rules
 
