@@ -138,19 +138,53 @@ function GithubConnect({ again }: { again: boolean }) {
         setOpen(false)
       }}
     >
-      <ol className="list-decimal pl-4 text-xs text-muted-foreground space-y-1">
-        <li>
-          <button type="button" className="inline-flex items-center gap-1 underline" onClick={() => openUrl(TOKEN_URL)}>
-            Create a fine-grained token on GitHub <ExternalLink className="size-3" />
-          </button>
-        </li>
-        <li>Repository access: the repos you work on in StashHub.</li>
-        <li>
-          Permissions: <b>Pull requests</b> Read (or Read and write, so Claude can open PRs), <b>Contents</b> Read,{' '}
-          <b>Issues</b> Read (optional). Metadata is added automatically.
-        </li>
-        <li>Paste it below. StashHub checks it with GitHub, then adds the GitHub MCP server to Claude Code.</li>
-      </ol>
+      <details open className="rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+        <summary className="cursor-pointer font-medium text-foreground">How to create the GitHub token</summary>
+        <ol className="mt-2 list-decimal pl-4 space-y-1.5">
+          <li>
+            <button type="button" className="inline-flex items-center gap-1 underline text-foreground" onClick={() => openUrl(TOKEN_URL)}>
+              Open GitHub's “New fine-grained personal access token” page <ExternalLink className="size-3" />
+            </button>{' '}
+            (GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token).
+          </li>
+          <li>
+            <b>Token name:</b> e.g. <code>Claude – StashHub</code>. <b>Expiration:</b> your choice (e.g. 90 days); when it
+            expires, connect a new one here.
+          </li>
+          <li>
+            <b>Resource owner:</b> the account or organization that owns the repos. Organization tokens may need an owner's
+            approval before they work.
+          </li>
+          <li>
+            <b>Repository access:</b> <i>Only select repositories</i> → pick the repos you work on in StashHub.
+          </li>
+          <li>
+            <b>Permissions</b> → repository permissions (in newer GitHub: <i>Add permissions</i> → Repositories):
+            <ul className="mt-1 list-disc pl-4 space-y-0.5">
+              <li>
+                <b>Pull requests: Read and write</b>: needed for Claude to <i>open</i> PRs. Read-only is enough if you tick
+                read-only below.
+              </li>
+              <li>
+                <b>Contents: Read-only</b>: commits and branches.
+              </li>
+              <li>
+                <b>Issues: Read-only</b>: optional.
+              </li>
+              <li>
+                <b>Metadata: Read-only</b>: required; GitHub adds it automatically.
+              </li>
+            </ul>
+          </li>
+          <li>
+            <b>Generate token</b>, then copy it right away: GitHub shows it only once. Paste it below.
+          </li>
+        </ol>
+        <p className="mt-2">
+          Already have a token with read-only pull requests? Edit it on GitHub and set Pull requests to Read and write. The
+          token itself doesn't change, so there's nothing to paste again.
+        </p>
+      </details>
       <Input
         type="password"
         placeholder="github_pat_…"
