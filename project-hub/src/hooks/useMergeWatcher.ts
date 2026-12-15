@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { create } from 'zustand'
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { invoke, isTauri } from '@tauri-apps/api/core'
@@ -45,6 +45,21 @@ export function useSaveGhToken() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (token: string) => invoke<string>('gh_token_set', { token }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: TOKEN_KEY })
+      void checkMergedPrs(qc)
+    },
+  })
+}
+
+/**
+ * Reuse the token Claude Code already has for GitHub MCP (Settings step 3), so
+ * one paste covers both. The token is copied Rust-side; the webview never sees it.
+ */
+export function useGhTokenFromClaude() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => invoke<string>('gh_token_from_claude'),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: TOKEN_KEY })
       void checkMergedPrs(qc)
@@ -133,6 +148,16 @@ export function useMergeWatcher() {
   const signedIn = useAuth((s) => !!s.session)
   const { data: token } = useGhTokenStatus()
   const active = isTauri() && signedIn && !!token?.set
+
+  // No token of its own yet: take the one Claude Code has (once per launch;
+  // silently does nothing if GitHub MCP isn't connected).
+  const fromClaude = useGhTokenFromClaude()
+  const triedImport = useRef(false)
+  useEffect(() => {
+    if (!isTauri() || !signedIn || !token || token.set || triedImport.current) return
+    triedImport.current = true
+    fromClaude.mutate(undefined, { onError: () => {} })
+  }, [signedIn, token, fromClaude])
 
   useEffect(() => {
     if (!active) return

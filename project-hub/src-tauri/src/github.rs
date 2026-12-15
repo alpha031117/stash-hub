@@ -104,6 +104,27 @@ pub async fn gh_token_set(token: String) -> Result<String, String> {
     Ok(login)
 }
 
+/// Bearer token of the user-scope "github" MCP server in Claude Code's config
+/// (`$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`), as Settings step 3 saved it.
+fn claude_mcp_token(home: &std::path::Path) -> Option<String> {
+    let path = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(|d| std::path::PathBuf::from(d).join(".claude.json"))
+        .unwrap_or_else(|| home.join(".claude.json"));
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let auth = v.pointer("/mcpServers/github/headers/Authorization")?.as_str()?;
+    let token = auth.trim().strip_prefix("Bearer ").unwrap_or(auth).trim();
+    (!token.is_empty()).then(|| token.to_string())
+}
+
+/// Use the token Claude Code already has for GitHub MCP, so the user pastes it once.
+#[tauri::command]
+pub async fn gh_token_from_claude(app: tauri::AppHandle) -> Result<String, String> {
+    use tauri::Manager;
+    let home = app.path().home_dir().map_err(|e| format!("cannot resolve home dir: {e}"))?;
+    let token = claude_mcp_token(&home).ok_or("Claude Code has no GitHub token yet. Connect GitHub first.")?;
+    gh_token_set(token).await
+}
+
 #[tauri::command]
 pub fn gh_token_clear() -> Result<(), String> {
     match entry()?.delete_credential() {
@@ -157,6 +178,22 @@ pub async fn gh_pr_states(urls: Vec<String>) -> Result<Vec<PrState>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_claude_mcp_token() {
+        let dir = std::env::temp_dir().join(format!("stashhub-mcp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(".claude.json"),
+            r#"{"mcpServers":{"github":{"type":"http","headers":{"Authorization":"Bearer github_pat_x"}}}}"#,
+        )
+        .unwrap();
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        assert_eq!(claude_mcp_token(&dir).as_deref(), Some("github_pat_x"));
+        std::fs::write(dir.join(".claude.json"), r#"{"mcpServers":{}}"#).unwrap();
+        assert_eq!(claude_mcp_token(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parses_pr_urls() {
