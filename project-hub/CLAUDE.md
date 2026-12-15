@@ -25,6 +25,10 @@ npm run lint
 
 No test suite exists yet.
 
+## Git
+
+- Commit messages and pushes must **not** include a `Co-Authored-By:` trailer (or any other AI attribution line).
+
 ## Architecture
 
 **StashHub** is a Tauri 2 desktop app: a React 19 SPA frontend talking directly to Supabase, with a Rust backend that handles native OS features (Google OAuth, file storage).
@@ -62,7 +66,7 @@ src/
 
 ### Rust backend (`src-tauri/src/`)
 
-Two feature modules beyond the Tauri boilerplate: `google.rs` and `claude_code.rs`. Commands:
+Three feature modules beyond the Tauri boilerplate: `google.rs`, `claude_code.rs` and `project_memory.rs`. Commands:
 
 | Command | Description |
 |---|---|
@@ -73,6 +77,8 @@ Two feature modules beyond the Tauri boilerplate: `google.rs` and `claude_code.r
 | `cc_list_projects` | Lists Claude Code projects under `~/.claude/projects` |
 | `cc_project_detail` | Sessions + reconstructed task lists + memory + recent prompts for one project |
 | `cc_mavis_brain` | Parses the user's installed "Mavis" long-term-memory brain |
+| `pm_status` | Brief, hook status and memory entries for a linked project folder |
+| `pm_setup` | Writes `.stashhub/` into the folder and merges the Claude Code memory hooks |
 
 Google tokens are stored as JSON at `{app_data_dir}/google_tokens_{company_id}.json` (i.e. `%APPDATA%\StashHub\`). Adding new Tauri commands requires registering them in `lib.rs`'s `invoke_handler`.
 
@@ -99,6 +105,25 @@ Google tokens are stored as JSON at `{app_data_dir}/google_tokens_{company_id}.j
 - `CcCounts` uses `#[serde(rename_all = "camelCase")]`, so `in_progress` crosses the boundary as `inProgress`. `tsc` won't catch a snake/camel mismatch since the JSON is untyped at `invoke`.
 
 **Mavis brain** (`cc_mavis_brain`, Memory tab): "Mavis" is a separate long-term-memory system the user may have installed. The brain root is **discovered from `~/.claude/commands/mavis.md`** (parse the backticked `…\CLAUDE.md` path, take its parent) — never hardcode it. The brain is a markdown repo (`identity/`, `daily-memories/<date>.md`, `projects/<name>/{index,progress,notes}.md`, `topic_index.md`). The integration's hook: each Mavis project's `index.md` frontmatter has a `path:` field that equals a real working dir, so the Memory tab **links a Claude Code project to its Mavis project by comparing that `path` to the project's `cwd`** (normalize separators + case for Windows). If `mavis.md` or the brain dir is absent, `cc_mavis_brain` returns `{ installed: false }` and the UI falls back to the `.claude` auto-memory.
+
+**Shared project memory** (`project_memory.rs`, `useProjectMemory.ts`, `ProjectDialog`, `ProjectMemorySheet`): the user runs Claude under separate accounts (desktop app + CLI) whose own memories don't overlap, so each StashHub project can be linked to a local folder (`projects.local_path`, migration `0006`) and gets an account-independent memory *inside that folder*:
+- `pm_setup` writes `.stashhub/{objectives.md, project.json, memory.md, requirements/*, hooks/memory-hook.mjs}` and **merges** SessionStart + Stop hooks into `<folder>/.claude/settings.json`. It keeps every other setting, backs the file up once to `settings.json.stashhub-backup`, and refuses invalid JSON instead of overwriting it. It is idempotent: memory is never rewritten, the hook script is refreshed, and hooks are added only if missing.
+- The hook script source is `claude-skill/stash/scripts/memory-hook.mjs` (embedded with `include_str!`). `session-start` injects the brief plus the latest memory entries as `additionalContext`. `stop` reads the transcript and blocks once (`stop_hook_active` guard) if project files were edited after the last write to `memory.md`, or, when the `stash` skill is installed, after the last `stash.mjs task-update|task-create|pr-done`. In a git worktree the script resolves to the main checkout's `.stashhub/`, so all sessions share one log.
+- `memory.md` is append-only, with one `## YYYY-MM-DD HH:MM | title` entry per finished task. `pm_status` parses it newest-first for the sheet.
+- Objectives are required when creating a project. ProjectDetail's banner walks through **brief → folder → plan**, and creating a project with a folder goes straight to the plan dialog (`navigate(…, { state: { openPlan } })`).
+- **Project plan** (`PlanDialog`, `pm_draft_plan` / `pm_save_plan_draft` / `pm_approve_plan`): Claude Code runs headless in the project folder (`claude -p --output-format json --tools Read,Glob,Grep --permission-mode dontAsk --no-session-persistence`). It is read-only, the prompt goes on stdin (a draft can exceed Windows' command-line limit), it uses `CREATE_NO_WINDOW` so no console flashes, nested-session `CLAUDE*` variables are stripped, and it times out after 15 minutes. It drafts a phased plan from `objectives.md` + `requirements/`. The draft lives in `.stashhub/project.draft.md`; approving writes `.stashhub/project.md` and deletes the draft. The memory hook and `stash context` show the approved plan, and agents must not edit it. `cargo test --lib plan_draft_live -- --ignored` exercises the real CLI.
+- `PlanEditor` takes its initial text at mount. Don't key it on query `dataUpdatedAt`: a focus refetch would remount it and wipe unsaved edits.
+
+**`stash` Claude Code skill** (`claude-skill/stash/`, install with `npm run skill:install` into `~/.claude/skills/stash/`): the agent-side SOP for the shared memory. `SKILL.md` covers loading context, tying work to a task, saving memory and handling merged PRs; `workflows/*.md` hold the detailed steps. Everything runs through `scripts/stash.mjs`, a dependency-free Node CLI that calls Supabase REST **as the user** (so RLS applies):
+- **Config and session:** `~/.stashhub/cli.json` holds the URL and anon key (from `.env.local`). `~/.stashhub/cli-session.json` holds the refresh token, written by `stash.mjs login`, which the user runs in their own terminal; the agent never handles passwords.
+- **Same rules as the board:** task creates and status changes follow `useTasks`/`Board` (bottom position = column max + 1000; `completed_at` is set or cleared when a task moves to or from done).
+- **`pr-done`:** marks a task done only for a merged PR. The agent should verify the merge with the GitHub MCP (`pull_request_read` with `method: "get"`) and pass `--merged-at <merged_at> --title`. Without that, the script checks by itself (`gh`, else the GitHub API with `GH_TOKEN`), and `--merged-confirmed` is reserved for the user's explicit word. It is idempotent via the `PR #N merged` note.
+- **GitHub MCP** (`stash.mjs setup-github`, which the user runs in their own terminal): adds GitHub's remote MCP server (`https://api.githubcopilot.com/mcp/`) at **user** scope with a fine-grained PAT. It validates the token against `/user` first and limits tools with `X-MCP-Toolsets` (default `context,repos,pull_requests,issues`), plus optional `X-MCP-Readonly`. It falls back to `claude mcp add --transport http -H …` if `add-json` fails on Windows. The Docker/OAuth variant is deliberately not used: it pins one callback port, so two concurrent sessions (the user's two accounts) would collide. `stash.mjs doctor` reports sign-in, hooks and GitHub MCP status.
+- **Auto-detection** (`detectProject`): a project is resolved from the folder without asking, in this order: `.stashhub/project.json` walking up, then `projects.local_path`, then `repo_url` vs `git remote origin` (compared as `owner/repo` only, because the user's remotes use SSH host aliases like `github-alphv:owner/repo`), then exactly one project whose name matches the folder name ignoring case and punctuation. Matches 2-4 link the folder on the spot (they write `.stashhub/project.json` and set `local_path` if it was empty). The project list is cached for 5 minutes in `~/.stashhub/projects-cache.json`.
+- **User-level hooks:** `install.mjs` merges `stash.mjs hook session-start` and `hook stop` into `~/.claude/settings.json` (backup `settings.json.stashhub-backup`; `--no-hooks` skips this). They stay silent outside StashHub projects and when signed out. Where StashHub's project-level hooks exist, they only add the project identity and open tasks, so brief and memory aren't injected twice. API calls in hooks time out after 4 seconds.
+- **One hook script:** `memory-hook.mjs` lives in `claude-skill/stash/scripts/`, is embedded by `project_memory.rs`, and accepts `STASHHUB_PROJECT_ROOT`.
+- **`memory-add`:** appends to the same `memory.md` as the hook. The hook's Stop check treats `stash.mjs memory-add` as a memory write.
+- **Gotcha:** don't call `process.exit()` after a `fetch` in the CLI. On Windows it aborts Node with a libuv `UV_HANDLE_CLOSING` assertion; set `process.exitCode` instead.
 
 ## Environment variables
 

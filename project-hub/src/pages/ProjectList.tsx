@@ -1,9 +1,9 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
-import { Plus, Pencil, Trash2, FolderOpen, Archive, ChevronDown, ChevronRight } from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import { Plus, Pencil, Trash2, FolderOpen, Archive, ChevronDown, ChevronRight, Globe } from 'lucide-react'
 import { useProjects, type Project } from '@/hooks/useProjects'
 import { useUiStore } from '@/stores/uiStore'
-import { useCompanies } from '@/hooks/useCompanies'
+import { useCompanies, type Company } from '@/hooks/useCompanies'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
@@ -39,10 +39,13 @@ const FILTERS: { value: StatusFilter; label: string }[] = [
 
 function ProjectCard({
   project: p,
+  company,
   onEdit,
   onDelete,
 }: {
   project: Project
+  /** Shown in "All companies" mode, where projects from several companies mix. */
+  company?: Company
   onEdit: (p: Project) => void
   onDelete: (p: Project) => void
 }) {
@@ -81,10 +84,16 @@ function ProjectCard({
           </Button>
         </div>
       </div>
-      <div className="mt-3">
+      <div className="mt-3 flex items-center justify-between gap-2">
         <Badge variant={STATUS_VARIANT[p.status]} className={STATUS_CLASS[p.status]}>
           {STATUS_LABEL[p.status]}
         </Badge>
+        {company && (
+          <span className="flex items-center gap-1.5 text-xs text-muted-foreground truncate">
+            <span className="size-2 rounded-full shrink-0" style={{ background: company.color }} />
+            <span className="truncate">{company.name}</span>
+          </span>
+        )}
       </div>
     </Link>
   )
@@ -94,6 +103,7 @@ export function ProjectList() {
   const activeCompanyId = useUiStore((s) => s.activeCompanyId)
   const { data: companies = [] } = useCompanies()
   const { data: projects = [], isLoading } = useProjects()
+  const navigate = useNavigate()
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [archiveOpen, setArchiveOpen] = useState(false)
@@ -102,15 +112,9 @@ export function ProjectList() {
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null)
 
   const activeCompany = companies.find((c) => c.id === activeCompanyId)
-
-  if (!activeCompanyId) {
-    return (
-      <div className="flex flex-col items-center justify-center h-64 gap-3 text-muted-foreground">
-        <FolderOpen className="size-10" />
-        <p>Select a company from the sidebar to view projects.</p>
-      </div>
-    )
-  }
+  // "All companies": label each card with its company.
+  const companyOf = (p: Project) =>
+    activeCompanyId ? undefined : companies.find((c) => c.id === p.company_id)
 
   const visible = projects.filter(
     (p) =>
@@ -124,10 +128,15 @@ export function ProjectList() {
       <header className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold">Projects</h1>
-          {activeCompany && (
+          {activeCompany ? (
             <p className="text-sm text-muted-foreground flex items-center gap-1.5 mt-0.5">
               <span className="size-2.5 rounded-full" style={{ background: activeCompany.color }} />
               {activeCompany.name}
+            </p>
+          ) : (
+            <p className="text-sm text-muted-foreground flex items-center gap-1.5 mt-0.5">
+              <Globe className="size-3.5" />
+              All companies
             </p>
           )}
         </div>
@@ -172,6 +181,7 @@ export function ProjectList() {
                 <ProjectCard
                   key={p.id}
                   project={p}
+                  company={companyOf(p)}
                   onEdit={setEditTarget}
                   onDelete={setDeleteTarget}
                 />
@@ -208,6 +218,7 @@ export function ProjectList() {
                     <ProjectCard
                       key={p.id}
                       project={p}
+                      company={companyOf(p)}
                       onEdit={setEditTarget}
                       onDelete={setDeleteTarget}
                     />
@@ -219,7 +230,12 @@ export function ProjectList() {
         </>
       )}
 
-      <ProjectDialog open={createOpen} onOpenChange={setCreateOpen} />
+      <ProjectDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        // Kickoff: go straight to the project and, if its folder is linked, the plan.
+        onCreated={(p, folderLinked) => navigate(`/projects/${p.id}`, { state: { openPlan: folderLinked } })}
+      />
       <ProjectDialog
         open={!!editTarget}
         onOpenChange={(o) => !o && setEditTarget(null)}

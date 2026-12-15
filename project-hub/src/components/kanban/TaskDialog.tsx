@@ -12,7 +12,7 @@ import {
   type TaskStatus,
   type TaskPriority,
 } from '@/hooks/useTasks'
-import { useProjects } from '@/hooks/useProjects'
+import { useProjectCompanyId, useProjects } from '@/hooks/useProjects'
 import { useTags, useTaskTags, useSetTaskTags } from '@/hooks/useTags'
 import {
   Sheet,
@@ -88,7 +88,7 @@ export function TaskDialog({
   const updateTask = useUpdateTask(projectId)
   const deleteTask = useDeleteTask(projectId)
   const moveTask = useMoveTask(projectId)
-  const { data: tags = [] } = useTags()
+  const { data: tags = [] } = useTags(useProjectCompanyId(projectId))
   const { data: selectedTagIds = [] } = useTaskTags(task?.id ?? null)
   const setTaskTags = useSetTaskTags(task?.id ?? null)
   const { data: projects = [] } = useProjects()

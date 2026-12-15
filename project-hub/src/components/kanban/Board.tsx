@@ -19,6 +19,7 @@ import {
   type TaskStatus,
 } from '@/hooks/useTasks'
 import { useTags } from '@/hooks/useTags'
+import { useProjectCompanyId } from '@/hooks/useProjects'
 import { useFilterStore } from '@/stores/filterStore'
 import { useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
@@ -40,7 +41,8 @@ export function Board({ projectId }: Props) {
   const qc = useQueryClient()
   const { data: tasks = [] } = useTasks(projectId)
   const updateTask = useUpdateTask(projectId)
-  const { data: _tags } = useTags()   // preload for FilterBar + TaskDialog
+  const companyId = useProjectCompanyId(projectId)
+  const { data: _tags } = useTags(companyId)   // preload for FilterBar + TaskDialog
 
   const [dragActive, setDragActive] = useState<Task | null>(null)
   const [dialog, setDialog] = useState<DialogState>({ open: false })
@@ -142,7 +144,7 @@ export function Board({ projectId }: Props) {
   return (
     <div className="space-y-3 flex flex-col flex-1 min-h-0">
       <div className="flex items-center gap-3">
-        <FilterBar />
+        <FilterBar companyId={companyId} />
         <Button
           size="sm"
           className="ml-auto shrink-0"

@@ -15,7 +15,7 @@ const PRIORITY_CLASS: Record<TaskPriority, string> = {
   urgent: 'bg-red-100 text-red-700 border-red-200',
 }
 
-export function FilterBar() {
+export function FilterBar({ companyId }: { companyId: string | null }) {
   const search = useFilterStore((s) => s.search)
   const priorities = useFilterStore((s) => s.priorities)
   const tagIds = useFilterStore((s) => s.tagIds)
@@ -24,7 +24,7 @@ export function FilterBar() {
   const toggleTag = useFilterStore((s) => s.toggleTag)
   const reset = useFilterStore((s) => s.reset)
 
-  const { data: tags = [] } = useTags()
+  const { data: tags = [] } = useTags(companyId)
   const hasFilters = search || priorities.length > 0 || tagIds.length > 0
 
   return (
