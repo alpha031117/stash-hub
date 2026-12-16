@@ -589,6 +589,14 @@ pub fn pm_setup(app: tauri::AppHandle, project: PmProject, brief: PmBrief) -> Re
     setup_in(&root_of(&app)?, &project, &brief)
 }
 
+/// Every memory entry, oldest first (the memory graph needs all of them;
+/// `pm_status` returns only the newest 50).
+#[tauri::command]
+pub fn pm_memory(app: tauri::AppHandle, project: PmProject) -> Result<Vec<PmEntry>, String> {
+    let (dir, _) = ensure_project_dir(&root_of(&app)?, &project)?;
+    Ok(parse_memory(&fs::read_to_string(dir.join(MEMORY)).unwrap_or_default()))
+}
+
 /// Rewrite the board section of progress.md. Ok(true) when the file changed.
 #[tauri::command]
 pub fn pm_write_board(app: tauri::AppHandle, project: PmProject, board: String) -> Result<bool, String> {

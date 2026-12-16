@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useParams, Link, useLocation } from 'react-router-dom'
-import { ArrowLeft, BrainCircuit, ListChecks, Target } from 'lucide-react'
+import { ArrowLeft, BrainCircuit, ListChecks, Network, Target } from 'lucide-react'
 import { useProjects } from '@/hooks/useProjects'
 import { memoryAvailable, useProjectMemoryStatus } from '@/hooks/useProjectMemory'
 import { useBoardSync } from '@/hooks/useBoardSync'
@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
 import { ProjectMemorySheet } from '@/components/projects/ProjectMemorySheet'
 import { PlanDialog } from '@/components/projects/PlanDialog'
+import { MemoryGraphDialog } from '@/components/projects/MemoryGraphDialog'
 import { ProjectGithubSummary } from '@/components/projects/ProjectGithubSummary'
 
 export function ProjectDetail() {
@@ -21,6 +22,7 @@ export function ProjectDetail() {
   useBoardSync(project)
   const [briefOpen, setBriefOpen] = useState(false)
   const [memoryOpen, setMemoryOpen] = useState(false)
+  const [graphOpen, setGraphOpen] = useState(false)
   // Opened straight after creating a project (kickoff), see ProjectList.
   const [planOpen, setPlanOpen] = useState(!!(location.state as { openPlan?: boolean } | null)?.openPlan)
 
@@ -81,6 +83,12 @@ export function ProjectDetail() {
                 Plan
               </Button>
             )}
+            {memoryAvailable && (
+              <Button variant="outline" size="sm" onClick={() => setGraphOpen(true)}>
+                <Network className="size-3.5" />
+                Memory graph
+              </Button>
+            )}
             <Button variant="outline" size="sm" onClick={() => setMemoryOpen(true)}>
               <BrainCircuit className="size-3.5" />
               Brief & memory
@@ -110,6 +118,7 @@ export function ProjectDetail() {
         <>
           <ProjectDialog open={briefOpen} onOpenChange={setBriefOpen} project={project} />
           <PlanDialog project={project} open={planOpen} onOpenChange={setPlanOpen} />
+          <MemoryGraphDialog project={project} open={graphOpen} onOpenChange={setGraphOpen} />
           <ProjectMemorySheet
             project={project}
             open={memoryOpen}
