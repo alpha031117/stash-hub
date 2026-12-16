@@ -1,3 +1,4 @@
+import { listen } from '@tauri-apps/api/event'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
@@ -62,4 +63,20 @@ export const SHORTCUTS: Record<PanelTool, { label: string; keys: string; match: 
     keys: 'Ctrl Shift J',
     match: (e) => e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j',
   },
+}
+
+/**
+ * Claude's browser tools (browser_mcp.rs) ask for the Browser tab, so the user
+ * sees what Claude does there; `url` is set when the webview doesn't exist yet
+ * and the panel should open it. `goToClaude` brings up the Claude page, where
+ * the panel lives. Mounted once in App.tsx.
+ */
+export function startBrowserBridge(goToClaude: () => void) {
+  const un = listen<{ url: string | null }>('browser-show', (e) => {
+    const panel = usePanel.getState()
+    if (e.payload.url) panel.setUrl(e.payload.url)
+    if (!panel.open || panel.tool !== 'browser') panel.show('browser')
+    goToClaude()
+  })
+  return () => void un.then((f) => f())
 }

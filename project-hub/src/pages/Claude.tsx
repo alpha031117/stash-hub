@@ -9,6 +9,8 @@ import {
   LogOut,
   MessageSquare,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRight,
   Pencil,
   Plus,
@@ -69,6 +71,9 @@ import { cn } from '@/lib/utils'
 // or as the Claude Code terminal (its header switches; Remote Control is a
 // terminal option). The right panel holds workspace files, a browser and a shell.
 
+const SELECTED_KEY = 'stashhub-claude-selected-account'
+const FOLDED_KEY = 'stashhub-claude-aside-folded'
+
 export function Claude() {
   if (!claudeAvailable) {
     return (
@@ -111,49 +116,106 @@ function ClaudePage() {
   const list = mainFirst(accounts.data)
   const main = list.find((a) => a.isMain)
 
+  // The selected account: its sessions are listed and New session runs as it.
+  // Saved; starts on the main account, and follows the session that's opened.
+  const [picked, setPicked] = useState(() => localStorage.getItem(SELECTED_KEY))
+  const pick = (id: string) => {
+    setPicked(id)
+    localStorage.setItem(SELECTED_KEY, id)
+  }
+  const [seenActive, setSeenActive] = useState(activeId)
+  if (activeId !== seenActive) {
+    setSeenActive(activeId)
+    if (active && active.accountId !== picked) pick(active.accountId)
+  }
+  const selected = list.find((a) => a.id === picked) ?? main ?? list[0] ?? null
+  const shown = selected ? sessions.filter((s) => s.accountId === selected.id) : sessions
+  const select = (id: string) => {
+    pick(id)
+    if (active?.accountId === id) return
+    // Open that account's latest session, or nothing.
+    setActive(sessions.findLast((s) => s.accountId === id)?.id ?? null)
+  }
+  const newAs = () => setNewOpen({ account: selected?.id ?? null })
+  // The whole left column folds into a strip of icons (saved).
+  const [folded, setFolded] = useState(() => localStorage.getItem(FOLDED_KEY) === '1')
+  const fold = (v: boolean) => {
+    setFolded(v)
+    localStorage.setItem(FOLDED_KEY, v ? '1' : '0')
+  }
+
   return (
     <div className="-m-6 flex h-[calc(100%+3rem)] min-h-0 flex-1">
-      <aside className="flex w-80 shrink-0 flex-col border-r">
-        <div className="px-4 pt-4 pb-2">
-          <h1 className="text-lg font-semibold">Claude</h1>
-        </div>
-
-        <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-4">
-          <Section
-            title="Accounts"
-            count={list.length}
-            collapsibleKey="stashhub-claude-accounts-collapsed"
-            collapsedContent={main && <AccountRow account={main} onNew={() => setNewOpen({ account: main.id })} />}
-          >
-            {accounts.isLoading && <Loader2 className="mx-2 size-4 animate-spin text-muted-foreground" />}
-            {accounts.isError && <p className="px-2 text-xs text-destructive">{String(accounts.error)}</p>}
-            {list.map((a) => (
-              <AccountRow key={a.id} account={a} onNew={() => setNewOpen({ account: a.id })} />
-            ))}
-            <AddAccount />
-          </Section>
-
-          <Section title="Sessions">
-            {sessions.map((s) => (
-              <SessionRow key={s.id} session={s} active={s.id === activeId} onClick={() => setActive(s.id)} />
-            ))}
-            {/* Runs as the main account (another account: its … menu). */}
+      {folded ? (
+        <Rail
+          accounts={list}
+          selected={selected}
+          sessions={shown}
+          activeId={activeId}
+          onSelect={select}
+          onOpen={setActive}
+          onNew={newAs}
+          onUnfold={() => fold(false)}
+        />
+      ) : (
+        <aside className="flex w-80 shrink-0 flex-col border-r">
+          <div className="flex items-center justify-between px-4 pt-4 pb-2">
+            <h1 className="text-lg font-semibold">Claude</h1>
             <button
               type="button"
-              onClick={() => setNewOpen({ account: null })}
-              className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+              onClick={() => fold(true)}
+              title="Collapse"
+              className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
             >
-              <span className="flex size-8 items-center justify-center rounded-full border border-dashed">
-                <Plus className="size-4" />
-              </span>
-              <span className="min-w-0 text-left">
-                New session
-                {main && <span className="block truncate text-xs">as {main.label}</span>}
-              </span>
+              <PanelLeftClose className="size-4" />
             </button>
-          </Section>
-        </div>
-      </aside>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-4">
+            <Section
+              title="Accounts"
+              count={list.length}
+              collapsibleKey="stashhub-claude-accounts-collapsed"
+              collapsedContent={
+                selected && <AccountRow account={selected} selected onSelect={() => {}} onNew={newAs} />
+              }
+            >
+              {accounts.isLoading && <Loader2 className="mx-2 size-4 animate-spin text-muted-foreground" />}
+              {accounts.isError && <p className="px-2 text-xs text-destructive">{String(accounts.error)}</p>}
+              {list.map((a) => (
+                <AccountRow
+                  key={a.id}
+                  account={a}
+                  selected={a.id === selected?.id}
+                  onSelect={() => select(a.id)}
+                  onNew={() => setNewOpen({ account: a.id })}
+                />
+              ))}
+              <AddAccount />
+            </Section>
+
+            <Section title={selected ? `Sessions · ${selected.label}` : 'Sessions'}>
+              {shown.map((s) => (
+                <SessionRow key={s.id} session={s} active={s.id === activeId} onClick={() => setActive(s.id)} />
+              ))}
+              {/* Runs as the selected account. */}
+              <button
+                type="button"
+                onClick={newAs}
+                className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+              >
+                <span className="flex size-8 items-center justify-center rounded-full border border-dashed">
+                  <Plus className="size-4" />
+                </span>
+                <span className="min-w-0 text-left">
+                  New session
+                  {selected && <span className="block truncate text-xs">as {selected.label}</span>}
+                </span>
+              </button>
+            </Section>
+          </div>
+        </aside>
+      )}
 
       <section className="flex flex-1 min-w-0 min-h-0">
         <div className="flex min-w-0 flex-1 flex-col">
@@ -174,7 +236,7 @@ function ClaudePage() {
                 <ChatView key={active.id} session={active} />
               )
             ) : (
-              <EmptyState accounts={list} onNew={() => setNewOpen({ account: null })} />
+              <EmptyState accounts={list} account={selected} onNew={newAs} />
             )}
           </div>
         </div>
@@ -253,7 +315,115 @@ function initials(label: string) {
     .join('')
 }
 
-function AccountRow({ account: a, onNew }: { account: ClaudeAccount; onNew: () => void }) {
+/** The left column folded: account avatars (click to select), that account's sessions and New session. */
+function Rail({
+  accounts,
+  selected,
+  sessions,
+  activeId,
+  onSelect,
+  onOpen,
+  onNew,
+  onUnfold,
+}: {
+  accounts: ClaudeAccount[]
+  selected: ClaudeAccount | null
+  sessions: ClaudeSession[]
+  activeId: string | null
+  onSelect: (id: string) => void
+  onOpen: (id: string) => void
+  onNew: () => void
+  onUnfold: () => void
+}) {
+  const item = 'flex size-10 items-center justify-center rounded-lg'
+  return (
+    <aside className="flex w-14 shrink-0 flex-col items-center gap-1 border-r py-3">
+      <button
+        type="button"
+        onClick={onUnfold}
+        title="Expand"
+        className={cn(item, 'mb-1 text-muted-foreground hover:bg-muted hover:text-foreground')}
+      >
+        <PanelLeftOpen className="size-4" />
+      </button>
+      {accounts.map((a) => (
+        <button
+          key={a.id}
+          type="button"
+          onClick={() => onSelect(a.id)}
+          title={`${a.label}${a.status?.email ? ` · ${a.status.email}` : ''}`}
+          className={cn(item, a.id === selected?.id ? 'bg-muted' : 'hover:bg-muted/60')}
+        >
+          <Avatar account={a} />
+        </button>
+      ))}
+      <div className="my-1 w-8 border-t" />
+      <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto">
+        {sessions.map((s) => {
+          const Icon = s.remote ? Radio : s.kind === 'terminal' ? SquareTerminal : MessageSquare
+          return (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => onOpen(s.id)}
+              title={`${s.title} · ${s.kind === 'chat' ? 'Chat' : 'Terminal'}`}
+              className={cn(
+                item,
+                'relative text-muted-foreground hover:text-foreground',
+                s.id === activeId ? 'bg-muted text-foreground' : 'hover:bg-muted/60',
+              )}
+            >
+              <Icon className="size-4" />
+              {isRunning(s) && <span className="absolute right-2 top-2 size-1.5 rounded-full bg-green-500" />}
+            </button>
+          )
+        })}
+        <button
+          type="button"
+          onClick={onNew}
+          title={selected ? `New session as ${selected.label}` : 'New session'}
+          className={cn(item, 'text-muted-foreground hover:bg-muted/60 hover:text-foreground')}
+        >
+          <span className="flex size-8 items-center justify-center rounded-full border border-dashed">
+            <Plus className="size-4" />
+          </span>
+        </button>
+      </div>
+    </aside>
+  )
+}
+
+function Avatar({ account: a }: { account: ClaudeAccount }) {
+  const loggedIn = !!a.status?.loggedIn
+  return (
+    <span
+      className={cn(
+        'relative flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold',
+        loggedIn ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground',
+      )}
+    >
+      {initials(a.label) || '?'}
+      <span
+        className={cn(
+          'absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-background',
+          a.error ? 'bg-destructive' : loggedIn ? 'bg-green-500' : 'bg-slate-300',
+        )}
+      />
+    </span>
+  )
+}
+
+function AccountRow({
+  account: a,
+  selected,
+  onSelect,
+  onNew,
+}: {
+  account: ClaudeAccount
+  selected: boolean
+  onSelect: () => void
+  onNew: () => void
+}) {
   const signOut = useSignOutClaudeAccount()
   const remove = useRemoveClaudeAccount()
   const setMain = useSetMainClaudeAccount()
@@ -272,22 +442,18 @@ function AccountRow({ account: a, onNew }: { account: ClaudeAccount; onNew: () =
     }).catch((e) => setMessage(String(e)))
 
   return (
-    <div className="group rounded-md px-2 py-1.5 hover:bg-muted/60">
+    <div
+      role="button"
+      tabIndex={0}
+      aria-pressed={selected}
+      title={selected ? undefined : `Show ${a.label}'s sessions`}
+      // Buttons and menus inside the row keep their own clicks.
+      onClick={(e) => !(e.target as HTMLElement).closest('button, [role=menu], [role=dialog]') && onSelect()}
+      onKeyDown={(e) => e.target === e.currentTarget && e.key === 'Enter' && onSelect()}
+      className={cn('group cursor-pointer rounded-md px-2 py-1.5', selected ? 'bg-muted' : 'hover:bg-muted/60')}
+    >
       <div className="flex items-center gap-2.5">
-        <span
-          className={cn(
-            'relative flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold',
-            loggedIn ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground',
-          )}
-        >
-          {initials(a.label) || '?'}
-          <span
-            className={cn(
-              'absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-background',
-              a.error ? 'bg-destructive' : loggedIn ? 'bg-green-500' : 'bg-slate-300',
-            )}
-          />
-        </span>
+        <Avatar account={a} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-sm font-medium">
             <span className="truncate">{a.label}</span>
@@ -528,7 +694,15 @@ function SessionRow({ session: s, active, onClick }: { session: ClaudeSession; a
   )
 }
 
-function EmptyState({ accounts, onNew }: { accounts: ClaudeAccount[]; onNew: () => void }) {
+function EmptyState({
+  accounts,
+  account,
+  onNew,
+}: {
+  accounts: ClaudeAccount[]
+  account: ClaudeAccount | null
+  onNew: () => void
+}) {
   const ready = accounts.some((a) => a.status?.loggedIn)
   return (
     <div className="flex h-full items-center justify-center p-8">
@@ -542,7 +716,7 @@ function EmptyState({ accounts, onNew }: { accounts: ClaudeAccount[]; onNew: () 
         {ready ? (
           <div className="flex justify-center gap-2">
             <Button onClick={onNew}>
-              <Plus className="size-4" /> New session
+              <Plus className="size-4" /> New session{account && ` as ${account.label}`}
             </Button>
           </div>
         ) : (
