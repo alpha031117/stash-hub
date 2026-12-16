@@ -11,6 +11,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Markdown } from '@/components/Markdown'
+import { MemoryTimeline } from '@/components/projects/MemoryTimeline'
 
 type Props = {
   project: Project
@@ -47,15 +48,13 @@ export function ProjectMemorySheet({ project, open, onOpenChange, onEditBrief, o
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full sm:max-w-xl gap-0 p-0 flex flex-col">
+      <SheetContent className="gap-0 p-0 flex flex-col data-[side=right]:w-full data-[side=right]:sm:w-1/2 data-[side=right]:sm:max-w-none">
         <SheetHeader className="px-5 pt-5 pb-4 border-b shrink-0">
           <SheetTitle className="flex items-center gap-2">
             <BrainCircuit className="size-4" />
             Brief & memory
           </SheetTitle>
-          <SheetDescription>
-            Kept in this project's Stash folder and shared by every Claude account.
-          </SheetDescription>
+          <SheetDescription>Kept in this project's Stash folder and shared by every Claude account.</SheetDescription>
         </SheetHeader>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-6">
@@ -64,15 +63,17 @@ export function ProjectMemorySheet({ project, open, onOpenChange, onEditBrief, o
               {s ? (
                 <div className="space-y-1.5">
                   <div className="flex items-center gap-2 text-sm">
-                    <code className="truncate flex-1" title={s.stashDir}>{s.stashDir}</code>
+                    <code className="truncate flex-1" title={s.stashDir}>
+                      {s.stashDir}
+                    </code>
                     <Button size="sm" variant="outline" onClick={() => revealFolder(s.stashDir)}>
                       <FolderOpen className="size-3.5" />
                       Open
                     </Button>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    brief.md, plan.md, progress.md, memory.md and requirements/. Claude reads them at the start of
-                    every session.
+                    brief.md, plan.md, progress.md, memory.md and requirements/. Claude reads them at the start of every
+                    session.
                   </p>
                   {s.migrated.length > 0 && (
                     <p className="text-xs text-muted-foreground">
@@ -91,13 +92,15 @@ export function ProjectMemorySheet({ project, open, onOpenChange, onEditBrief, o
           <Section title="Code folder">
             {!project.local_path ? (
               <p className="text-sm text-muted-foreground">
-                None (optional). Add it in the brief if the project has code, so Claude sessions there load this
-                project automatically.
+                None (optional). Add it in the brief if the project has code, so Claude sessions there load this project
+                automatically.
               </p>
             ) : (
               <div className="space-y-2">
                 <div className="flex items-center gap-2 text-sm">
-                  <code className="truncate flex-1" title={project.local_path}>{project.local_path}</code>
+                  <code className="truncate flex-1" title={project.local_path}>
+                    {project.local_path}
+                  </code>
                 </div>
                 {!memoryAvailable ? (
                   <p className="text-xs text-muted-foreground">Folder status is only shown in the desktop app.</p>
@@ -162,7 +165,9 @@ export function ProjectMemorySheet({ project, open, onOpenChange, onEditBrief, o
                 {s?.plan ? (
                   <Badge variant="secondary">Approved: plan.md</Badge>
                 ) : s?.planDraft ? (
-                  <Badge variant="outline" className="text-amber-600 border-amber-600/40">Draft, not approved</Badge>
+                  <Badge variant="outline" className="text-amber-600 border-amber-600/40">
+                    Draft, not approved
+                  </Badge>
                 ) : (
                   <span className="text-sm text-muted-foreground">No plan yet.</span>
                 )}
@@ -196,23 +201,7 @@ export function ProjectMemorySheet({ project, open, onOpenChange, onEditBrief, o
                   No entries yet. Claude appends one each time it finishes a task.
                 </p>
               ) : (
-                <ol className="space-y-3">
-                  {s.memory.map((e, i) => (
-                    <li key={`${e.title}-${i}`} className="rounded-md border p-3 space-y-1.5">
-                      <div className="text-sm font-medium">{e.title}</div>
-                      {e.body && (
-                        <div className="text-sm text-muted-foreground">
-                          <Markdown text={e.body} />
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ol>
-              )}
-              {s && s.memoryEntryCount > s.memory.length && (
-                <p className="text-xs text-muted-foreground">
-                  Showing the latest {s.memory.length}. Full log: <code>{s.memoryPath}</code>
-                </p>
+                <MemoryTimeline project={project} latest={s.memory} />
               )}
             </Section>
           )}
