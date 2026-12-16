@@ -8,7 +8,10 @@ use agent_setup::{agent_cli_save_session, agent_github_mcp_setup, agent_setup_st
 use claude_code::{cc_list_projects, cc_mavis_brain, cc_project_detail, cc_status};
 use github::{gh_pr_states, gh_token_clear, gh_token_from_claude, gh_token_set, gh_token_status};
 use google::{google_disconnect, google_exchange_code, google_fetch_meetings, google_is_connected};
-use project_memory::{pm_approve_plan, pm_draft_plan, pm_save_plan_draft, pm_setup, pm_status};
+use project_memory::{
+    pm_approve_plan, pm_draft_plan, pm_reveal, pm_save_plan_draft, pm_setup, pm_status, pm_write_board, stash_root_info,
+    stash_root_set,
+};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -42,6 +45,10 @@ pub fn run() {
             pm_draft_plan,
             pm_save_plan_draft,
             pm_approve_plan,
+            pm_write_board,
+            pm_reveal,
+            stash_root_info,
+            stash_root_set,
             agent_setup_status,
             agent_cli_save_session,
             agent_github_mcp_setup,

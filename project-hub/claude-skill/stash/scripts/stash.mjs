@@ -2,11 +2,13 @@
 // stash: StashHub CLI for Claude agents (used by the `stash` skill).
 //
 // Talks to the same Supabase project as the StashHub desktop app, signed in as
-// the user (row-level security applies), and reads/writes the shared project
-// memory in <project>/.stashhub/. Run `node stash.mjs help` for commands.
+// the user (row-level security applies), and reads/writes the project's
+// knowledge in its Stash folder (~/Stash/<project>/: brief.md, plan.md,
+// progress.md, memory.md, requirements/). Run `node stash.mjs help` for commands.
 //
 // Config:  ~/.stashhub/cli.json          { url, anonKey }  (written by install / login)
 // Session: ~/.stashhub/cli-session.json  Supabase refresh token (written by login)
+// Stash:   ~/.stashhub/stash.json        { root } when not ~/Stash (set in StashHub → Settings)
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -14,6 +16,7 @@ import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { BOARD_END, BOARD_START, NOW_END, NOW_START, getSection, progressTemplate, renderBoard, setSection } from './board.mjs'
 
 const HOME_DIR = path.join(os.homedir(), '.stashhub')
 const CONFIG_PATH = path.join(HOME_DIR, 'cli.json')
@@ -22,6 +25,7 @@ const STATUSES = ['backlog', 'todo', 'in_progress', 'review', 'done']
 const PRIORITIES = ['low', 'medium', 'high', 'urgent']
 let apiTimeoutMs = 15_000
 
+const STASH_HINT = '~/Stash/<project>/ unless moved in StashHub → Settings'
 const HELP = `stash: StashHub CLI for Claude agents
 
 Setup (the user runs these in their own terminal):
@@ -34,9 +38,16 @@ Setup (the user runs these in their own terminal):
 
 Project (detected from the current folder: .stashhub/project.json, the project's saved
 folder, its repo URL vs git origin, or a unique project named like the folder or repo):
-  context [--project <name|id>]                     brief + recent memory + tasks: run this first
-  memory-add --title <t> --done <what changed>      append an entry to the shared memory
+  context [--project <name|id>]                     brief, plan, progress, memory + tasks: run this first
+  memory-add --title <t> --done <what changed>      append an entry to the shared memory log
              [--files <f>] [--decisions <d>] [--next <n>]
+  progress [--now <text>]                           show progress.md, or replace its
+                                                    "Where things stand" section
+  stash-dir                                         print this project's Stash folder
+
+Each project's knowledge lives in its Stash folder (${STASH_HINT}), shared by every
+Claude account: brief.md, plan.md, progress.md, memory.md, requirements/. A code folder
+only holds the link (.stashhub/project.json).
 
 Tasks:
   tasks [--status todo,in_progress] [--all]         list tasks (default: not done)
@@ -276,21 +287,185 @@ function findLinkedFolder(start) {
   }
 }
 
-/** In a git worktree, memory lives in the main checkout (same rule as the hook). */
-function memoryRoot(folder) {
-  const common = git(folder, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-  if (common && path.basename(common) === '.git') {
-    const main = path.dirname(common)
-    if (fs.existsSync(path.join(main, '.stashhub', 'memory.md'))) return main
-  }
-  return folder
-}
-
 /** The folder a project gets linked at: the main checkout of a git repo, else cwd. */
 function projectFolder(cwd) {
   const common = git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   if (common && path.basename(common) === '.git') return path.dirname(common)
   return git(cwd, ['rev-parse', '--show-toplevel']) ?? path.resolve(cwd)
+}
+
+// ---------------------------------------------------------------- Stash folder
+//
+// Same layout and rules as StashHub (src-tauri/src/project_memory.rs): one folder
+// per project under the Stash root, found by the id in its project.json.
+
+const MEMORY_HEADER =
+  '# Project memory\n\nShared by every Claude account that works on this project (written by agents, shown in StashHub).\nAppend-only: add new entries at the end and never edit or delete earlier ones.\n'
+
+/** $STASHHUB_STASH_ROOT, else `root` in ~/.stashhub/stash.json, else ~/Stash. */
+function stashRoot() {
+  if (process.env.STASHHUB_STASH_ROOT) return path.resolve(process.env.STASHHUB_STASH_ROOT)
+  const root = readJson(path.join(HOME_DIR, 'stash.json'))?.root
+  return typeof root === 'string' && root.trim() ? root.trim() : path.join(os.homedir(), 'Stash')
+}
+
+function findStashDir(id) {
+  if (!id) return null
+  const root = stashRoot()
+  let names = []
+  try {
+    names = fs.readdirSync(root)
+  } catch {
+    return null
+  }
+  for (const n of names) {
+    const dir = path.join(root, n)
+    if (readJson(path.join(dir, 'project.json'))?.stashhubProjectId === id) return dir
+  }
+  return null
+}
+
+function slugify(name) {
+  const s = String(name ?? '').trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '')
+  return s || 'project'
+}
+
+function moveFile(src, dst) {
+  try {
+    fs.renameSync(src, dst)
+  } catch {
+    fs.copyFileSync(src, dst)
+    fs.rmSync(src)
+  }
+}
+
+const hasEntries = (p) => {
+  try {
+    return /(^|\n)## /.test(fs.readFileSync(p, 'utf8'))
+  } catch {
+    return false
+  }
+}
+
+/** Move an older in-repo `.stashhub/` (objectives.md, project.md, memory.md…) into the Stash folder. Never overwrites. */
+function migrateLegacy(code, dir) {
+  const legacy = path.join(code, '.stashhub')
+  const moved = []
+  for (const [from, to] of [['objectives.md', 'brief.md'], ['project.md', 'plan.md'], ['project.draft.md', 'plan.draft.md'], ['memory.md', 'memory.md']]) {
+    const src = path.join(legacy, from)
+    const dst = path.join(dir, to)
+    if (!fs.existsSync(src)) continue
+    if (fs.existsSync(dst) && !(to === 'memory.md' && !hasEntries(dst))) continue
+    fs.rmSync(dst, { force: true })
+    moveFile(src, dst)
+    moved.push(`${from} → ${to}`)
+  }
+  const reqs = path.join(legacy, 'requirements')
+  if (fs.existsSync(reqs)) {
+    for (const n of fs.readdirSync(reqs)) {
+      const src = path.join(reqs, n)
+      const dst = path.join(dir, 'requirements', n)
+      if (fs.statSync(src).isFile() && !fs.existsSync(dst)) {
+        moveFile(src, dst)
+        moved.push(`requirements/${n}`)
+      }
+    }
+    try {
+      fs.rmdirSync(reqs) // only when empty
+    } catch {
+      // other files left in it
+    }
+  }
+  return moved
+}
+
+/** Point a linked code folder at `dir` and keep its hook script current (an old one reads the old layout). */
+function refreshLink(code, project, dir) {
+  const store = path.join(code, '.stashhub')
+  const linkPath = path.join(store, 'project.json')
+  const cur = readJson(linkPath)
+  if (cur?.stashFolder !== dir || cur?.stashhubProjectId !== project.id) {
+    writeJson(linkPath, { ...(cur ?? {}), stashhubProjectId: project.id, name: cur?.name ?? project.name, stashFolder: dir, updatedAt: new Date().toISOString() })
+  }
+  const hook = path.join(store, 'hooks', 'memory-hook.mjs')
+  if (fs.existsSync(hook)) {
+    const want = fs.readFileSync(MEMORY_HOOK, 'utf8')
+    if (fs.readFileSync(hook, 'utf8') !== want) fs.writeFileSync(hook, want)
+  }
+}
+
+/**
+ * The project's Stash folder, created with its files if missing. With a linked
+ * code folder, an older in-repo `.stashhub/` is moved in and the link updated.
+ */
+function ensureStashDir(project, codeFolder) {
+  const root = stashRoot()
+  fs.mkdirSync(root, { recursive: true })
+  let dir = findStashDir(project.id)
+  if (!dir) {
+    const base = slugify(project.name)
+    dir = path.join(root, base)
+    for (let n = 2; fs.existsSync(dir); n++) dir = path.join(root, `${base}-${n}`)
+  }
+  fs.mkdirSync(path.join(dir, 'requirements'), { recursive: true })
+  const metaPath = path.join(dir, 'project.json')
+  const meta = readJson(metaPath)
+  if (!meta || (codeFolder && meta.codeFolder !== codeFolder) || (project.name && project.name !== '?' && meta.name !== project.name && project.status !== '?')) {
+    writeJson(metaPath, {
+      stashhubProjectId: project.id,
+      name: project.status === '?' ? (meta?.name ?? project.name) : project.name,
+      ...((codeFolder ?? meta?.codeFolder) ? { codeFolder: codeFolder ?? meta.codeFolder } : {}),
+      updatedAt: new Date().toISOString(),
+    })
+  }
+  if (codeFolder && fs.existsSync(path.join(codeFolder, '.stashhub'))) {
+    const moved = migrateLegacy(codeFolder, dir)
+    if (moved.length) console.error(`StashHub moved ${moved.length} file(s) from ${path.join(codeFolder, '.stashhub')} to ${dir}`)
+    if (fs.existsSync(path.join(codeFolder, '.stashhub', 'project.json'))) refreshLink(codeFolder, project, dir)
+  }
+  const memory = path.join(dir, 'memory.md')
+  if (!fs.existsSync(memory)) fs.writeFileSync(memory, MEMORY_HEADER)
+  const progress = path.join(dir, 'progress.md')
+  if (!fs.existsSync(progress)) fs.writeFileSync(progress, progressTemplate(project.name))
+  const brief = path.join(dir, 'brief.md')
+  if (!fs.existsSync(brief) && project.objectives) fs.writeFileSync(brief, renderBrief(project))
+  return dir
+}
+
+/** Rewrite progress.md's board section from `tasks`. Best effort: never fails a command. */
+function writeBoard(dir, tasks) {
+  try {
+    const p = path.join(dir, 'progress.md')
+    const text = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : progressTemplate(path.basename(dir))
+    const next = setSection(text, BOARD_START, BOARD_END, renderBoard(tasks))
+    if (next !== text) fs.writeFileSync(p, next)
+  } catch {
+    // the board is a convenience copy; StashHub rewrites it too
+  }
+}
+
+async function syncBoard(project) {
+  try {
+    writeBoard(ensureStashDir(project, null), await projectTasks(project.id))
+  } catch {
+    // not fatal
+  }
+}
+
+/**
+ * The current project's Stash folder without a network call when this folder
+ * is linked (so memory-add and progress work offline); else full detection.
+ */
+async function currentStashDir(flags) {
+  if (typeof flags.project !== 'string') {
+    const linked = findLinkedFolder(process.cwd())
+    const link = linked ? readJson(path.join(linked, '.stashhub', 'project.json')) : null
+    if (link?.stashhubProjectId) {
+      return ensureStashDir({ id: link.stashhubProjectId, name: link.name ?? path.basename(linked), status: '?' }, linked)
+    }
+  }
+  const found = await resolveProject(flags)
+  return ensureStashDir(found.project, found.folder)
 }
 
 /** `owner/repo` from any GitHub-style remote: https, ssh, or an ssh host alias. */
@@ -379,10 +554,14 @@ async function detectProject(cwd) {
 
 function renderBrief(p) {
   const section = (s) => (s && s.trim() ? s.trim() : '_Not set._')
-  return `# Project brief: ${p.name}\n\n> Managed by StashHub. Edit it there; changes made here are overwritten.\n\n## Objectives\n\n${section(p.objectives)}\n\n## What success looks like\n\n${section(p.success_criteria)}\n`
+  const files = (p.requirement_files ?? []).map((f) => String(f).replace(/\\/g, '/').replace(/^\.stashhub\//, ''))
+  const list = files.length
+    ? `In this folder. Read the ones relevant to your task, when you need them:\n\n${files.map((f) => `- \`${f}\``).join('\n')}\n`
+    : '_None attached._\n'
+  return `# Project brief: ${p.name}\n\n> Managed by StashHub. Edit it there; changes made here are overwritten.\n\n## Objectives\n\n${section(p.objectives)}\n\n## What success looks like\n\n${section(p.success_criteria)}\n\n## Requirement files\n\n${list}`
 }
 
-/** Link `folder` to `project` on disk (and in StashHub when it has no folder yet). */
+/** Link code `folder` to `project` (and save it on the project when it has no folder yet). */
 async function link(project, folder, via) {
   const store = path.join(folder, '.stashhub')
   fs.mkdirSync(store, { recursive: true })
@@ -392,15 +571,7 @@ async function link(project, folder, via) {
     updatedAt: new Date().toISOString(),
     linkedBy: 'stash-cli',
   })
-  const memory = path.join(store, 'memory.md')
-  if (!fs.existsSync(memory)) {
-    fs.writeFileSync(
-      memory,
-      '# Project memory\n\nShared by every Claude account that works on this project (written by agents, shown in StashHub).\nAppend-only: add new entries at the end and never edit or delete earlier ones.\n',
-    )
-  }
-  const brief = path.join(store, 'objectives.md')
-  if (!fs.existsSync(brief) && project.objectives) fs.writeFileSync(brief, renderBrief(project))
+  ensureStashDir(project, folder) // creates the Stash folder and records it in the link
 
   // Save the folder on the project so the desktop app shows it as linked.
   if ('local_path' in project && !project.local_path) {
@@ -465,9 +636,9 @@ function projectHooksActive(...dirs) {
   })
 }
 
-function runMemoryHook(event, folder, stdin = '') {
+function runMemoryHook(event, folder, stashDir, stdin = '') {
   return execFileSync(process.execPath, [MEMORY_HOOK, event], {
-    env: { ...process.env, STASHHUB_PROJECT_ROOT: folder },
+    env: { ...process.env, STASHHUB_PROJECT_ROOT: folder, ...(stashDir ? { STASHHUB_STASH_DIR: stashDir } : {}) },
     input: stdin,
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'ignore'],
@@ -511,9 +682,20 @@ async function hookSessionStart(input) {
     if (linkedNow) out.push(`StashHub linked ${folder} to this project just now (.stashhub/project.json).`)
     if (project.missing) out.push(`Warning: this project is not visible to the signed-in StashHub user (deleted, or another company?).`)
 
+    let stashDir = null
+    if (!project.missing) {
+      try {
+        stashDir = ensureStashDir(project, folder)
+      } catch {
+        // unreadable Stash folder: the project hooks / file paths still help
+      }
+    }
+
     if (!project.offline && !project.missing) {
       try {
-        const tasks = (await projectTasks(project.id)).filter((t) => ['in_progress', 'review', 'todo'].includes(t.status))
+        const all = await projectTasks(project.id)
+        if (stashDir) writeBoard(stashDir, all)
+        const tasks = all.filter((t) => ['in_progress', 'review', 'todo'].includes(t.status))
         const order = { in_progress: 0, review: 1, todo: 2 }
         tasks.sort((a, b) => order[a.status] - order[b.status] || a.position - b.position)
         out.push('', `## Open tasks (${tasks.length})`, ...(tasks.length ? tasks.slice(0, 12).map(taskLine) : ['  none']))
@@ -525,10 +707,10 @@ async function hookSessionStart(input) {
 
     if (!projectHooksActive(cwd, folder)) {
       try {
-        const ctx = JSON.parse(runMemoryHook('session-start', folder))?.hookSpecificOutput?.additionalContext
+        const ctx = JSON.parse(runMemoryHook('session-start', folder, stashDir))?.hookSpecificOutput?.additionalContext
         if (ctx) out.push('', ctx.replace(/^# StashHub project memory\n/, '## Project memory\n'))
       } catch {
-        out.push('', `Read ${path.join(memoryRoot(folder), '.stashhub', 'memory.md')} before starting.`)
+        if (stashDir) out.push('', `Read brief.md, plan.md, progress.md and memory.md in ${stashDir} before starting.`)
       }
     }
   }
@@ -544,7 +726,8 @@ function hookStop(raw, input) {
   // Unlinked folders have no memory to save; project hooks do their own check.
   if (!folder || projectHooksActive(cwd, folder)) return
   try {
-    process.stdout.write(runMemoryHook('stop', folder, raw))
+    const id = readJson(path.join(folder, '.stashhub', 'project.json'))?.stashhubProjectId
+    process.stdout.write(runMemoryHook('stop', folder, findStashDir(id), raw))
   } catch {
     // never block a session over memory
   }
@@ -745,6 +928,7 @@ async function cmdTaskCreate(flags) {
   const [t] = await writeTask('POST', 'tasks', row)
   console.log(`Created task ${short(t.id)} in ${project.name}:`)
   console.log(taskLine(t))
+  await syncBoard(project)
 }
 
 async function cmdTaskUpdate(positional, flags) {
@@ -783,6 +967,7 @@ async function cmdTaskUpdate(positional, flags) {
   const [t] = await writeTask('PATCH', `tasks?id=eq.${task.id}`, patch)
   console.log(`Updated task ${short(t.id)}:`)
   console.log(taskLine(t))
+  await syncBoard(project)
 }
 
 // ---------------------------------------------------------------- PRs
@@ -917,8 +1102,7 @@ async function cmdPrDone(flags) {
 async function cmdContext(flags) {
   const found = await resolveProject(flags)
   const { project, folder } = found
-  const root = folder ? memoryRoot(folder) : null
-  const store = root ? path.join(root, '.stashhub') : null
+  const store = ensureStashDir(project, folder)
   const read = (p) => {
     try {
       return fs.readFileSync(p, 'utf8')
@@ -929,29 +1113,31 @@ async function cmdContext(flags) {
 
   console.log(`# ${project.name}  (StashHub project ${short(project.id)}, ${project.status})`)
   if (project.description) console.log(project.description)
-  console.log(`Folder: ${folder ?? "(not linked on this machine)"}${found.via ? `  (matched by ${found.via}${found.linkedNow ? ", linked just now" : ""})` : ""}`)
+  console.log(`Stash folder: ${store}`)
+  console.log(`Code folder: ${folder ?? "(not linked on this machine)"}${found.via ? `  (matched by ${found.via}${found.linkedNow ? ", linked just now" : ""})` : ""}`)
 
   console.log('\n## Brief')
-  const brief = store ? read(path.join(store, 'objectives.md')).trim() : ''
-  if (brief) console.log(brief.length > 8000 ? `${brief.slice(0, 8000)}\n…(truncated: read ${path.join(store, 'objectives.md')})` : brief)
+  const brief = read(path.join(store, 'brief.md')).trim()
+  if (brief) console.log(brief.length > 8000 ? `${brief.slice(0, 8000)}\n…(truncated: read ${path.join(store, 'brief.md')})` : brief)
   else if (project.objectives) console.log(`Objectives:\n${project.objectives}\n\nSuccess:\n${project.success_criteria ?? '-'}`)
   else console.log('No brief yet. Ask the user for the objectives, and suggest writing them in StashHub.')
 
-  if (store) {
-    const plan = read(path.join(store, 'project.md')).trim()
-    console.log('\n## Approved plan (.stashhub/project.md)')
-    if (plan) console.log(plan.length > 12000 ? `${plan.slice(0, 12000)}\n…(truncated: read ${path.join(store, 'project.md')})` : plan)
-    else console.log(read(path.join(store, 'project.draft.md')) ? 'A draft exists but is not approved yet: ask the user to approve it in StashHub (project page → Plan).' : 'None yet: the user can draft one in StashHub (project page → Plan).')
-  }
-
-  if (store) {
-    const entries = memoryEntries(read(path.join(store, 'memory.md')))
-    const recent = entries.slice(-10)
-    console.log(`\n## Memory (latest ${recent.length} of ${entries.length}, oldest first; file: ${path.join(store, 'memory.md')})`)
-    console.log(recent.length ? recent.join('\n\n') : 'No entries yet.')
-  }
+  const plan = read(path.join(store, 'plan.md')).trim()
+  console.log(`\n## Approved plan (${path.join(store, 'plan.md')})`)
+  if (plan) console.log(plan.length > 12000 ? `${plan.slice(0, 12000)}\n…(truncated: read ${path.join(store, 'plan.md')})` : plan)
+  else console.log(read(path.join(store, 'plan.draft.md')) ? 'A draft exists but is not approved yet: ask the user to approve it in StashHub (project page → Plan).' : 'None yet: the user can draft one in StashHub (project page → Plan).')
 
   const tasks = await projectTasks(project.id)
+  writeBoard(store, tasks)
+  const now = getSection(read(path.join(store, 'progress.md')), NOW_START, NOW_END)
+  console.log(`\n## Where things stand (${path.join(store, 'progress.md')})`)
+  console.log(now || 'Nothing recorded yet.')
+
+  const entries = memoryEntries(read(path.join(store, 'memory.md')))
+  const recent = entries.slice(-10)
+  console.log(`\n## Memory (latest ${recent.length} of ${entries.length}, oldest first; file: ${path.join(store, 'memory.md')})`)
+  console.log(recent.length ? recent.join('\n\n') : 'No entries yet.')
+
   const open = tasks.filter((t) => t.status !== 'done')
   const done = tasks
     .filter((t) => t.status === 'done')
@@ -969,9 +1155,7 @@ async function cmdMemoryAdd(flags) {
   if (typeof flags.title !== 'string' || typeof flags.done !== 'string') {
     throw new UserError('memory-add needs --title and --done.')
   }
-  const folder = findLinkedFolder(process.cwd())
-  if (!folder) throw new UserError('No .stashhub/ found above this folder: link the folder to a project in StashHub first.')
-  const file = path.join(memoryRoot(folder), '.stashhub', 'memory.md')
+  const file = path.join(await currentStashDir(flags), 'memory.md')
   const ep = process.env.CLAUDE_CODE_ENTRYPOINT
   const lines = [
     `## ${nowStamp()} | ${flags.title}`,
@@ -986,6 +1170,23 @@ async function cmdMemoryAdd(flags) {
   const sep = existing === '' || existing.endsWith('\n\n') ? '' : existing.endsWith('\n') ? '\n' : '\n\n'
   fs.appendFileSync(file, `${sep}${lines.join('\n')}\n`)
   console.log(`Saved memory entry to ${file}`)
+}
+
+async function cmdProgress(flags) {
+  const dir = await currentStashDir(flags)
+  const file = path.join(dir, 'progress.md')
+  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : progressTemplate(path.basename(dir))
+  if (typeof flags.now === 'string') {
+    if (!flags.now.trim()) throw new UserError('--now needs text: current phase, what was just finished, what is next.')
+    fs.writeFileSync(file, setSection(text, NOW_START, NOW_END, flags.now))
+    console.log(`Updated "Where things stand" in ${file}`)
+    return
+  }
+  console.log(text.trim())
+}
+
+async function cmdStashDir(flags) {
+  console.log(await currentStashDir(flags))
 }
 
 // ---------------------------------------------------------------- GitHub MCP setup
@@ -1109,6 +1310,7 @@ async function cmdDoctor() {
   console.log(`[info] Fallbacks for scripted PR checks: gh CLI ${hasGh() ? 'installed' : 'not installed'}, GH_TOKEN ${ghToken ? 'set' : 'not set'}`)
 
   const here = findLinkedFolder(process.cwd())
+  console.log(`[info] Stash folder: ${stashRoot()}`)
   console.log(`[info] This folder: ${here ? `linked (${here})` : 'not linked; detected at session start if it matches a project'}`)
 }
 
@@ -1127,6 +1329,8 @@ const commands = {
   'task-update': () => cmdTaskUpdate(rest, flags),
   'pr-done': () => cmdPrDone(flags),
   'memory-add': () => cmdMemoryAdd(flags),
+  progress: () => cmdProgress(flags),
+  'stash-dir': () => cmdStashDir(flags),
   hook: () => cmdHook(rest),
   'setup-github': () => cmdSetupGithub(flags),
   doctor: () => cmdDoctor(),

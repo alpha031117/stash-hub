@@ -25,10 +25,10 @@ type Props = {
 
 // Project kickoff: Claude Code reads the brief + requirement files and drafts a
 // phased plan; the user edits it (or asks Claude to revise), then approves it
-// into .stashhub/project.md, which every Claude session in the folder reads.
+// into plan.md in the project's Stash folder, which every Claude session reads.
 export function PlanDialog({ project, open, onOpenChange }: Props) {
-  const status = useProjectMemoryStatus(open ? project.local_path : null)
-  const ready = memoryAvailable && project.local_path && status.data
+  const status = useProjectMemoryStatus(open ? project : null)
+  const ready = memoryAvailable && status.data
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -40,13 +40,13 @@ export function PlanDialog({ project, open, onOpenChange }: Props) {
           </DialogTitle>
           <DialogDescription>
             Claude drafts phases from the brief and requirement files. Edit it, then approve: it is saved
-            to <code>.stashhub/project.md</code> and every Claude session works from it.
+            to <code>plan.md</code> in the project's Stash folder and every Claude session works from it.
           </DialogDescription>
         </DialogHeader>
         {!memoryAvailable ? (
           <p className="text-sm text-muted-foreground">Planning with Claude is only available in the desktop app.</p>
-        ) : !project.local_path ? (
-          <p className="text-sm text-muted-foreground">Link the project folder in the brief first.</p>
+        ) : status.isError ? (
+          <p className="text-sm text-destructive">{String(status.error)}</p>
         ) : !ready ? (
           <Loader2 className="size-4 animate-spin text-muted-foreground" />
         ) : (
@@ -55,7 +55,6 @@ export function PlanDialog({ project, open, onOpenChange }: Props) {
           <PlanEditor
             key={project.id}
             project={project}
-            path={project.local_path}
             status={status.data!}
             onClose={() => onOpenChange(false)}
           />
@@ -67,12 +66,10 @@ export function PlanDialog({ project, open, onOpenChange }: Props) {
 
 function PlanEditor({
   project,
-  path,
   status,
   onClose,
 }: {
   project: Project
-  path: string
   status: PmStatus
   onClose: () => void
 }) {
@@ -85,14 +82,13 @@ function PlanEditor({
 
   const busy = draft.isPending
   const isApproved = !!status.plan && text === status.plan && !status.planDraft
-  const hasBrief = !!status.objectives
+  const hasBrief = !!status.brief
   const fileCount = status.requirementFiles.length
   const error = draft.error ?? saveDraft.error ?? approve.error
 
   const runDraft = async (revise: boolean) => {
     const plan = await draft.mutateAsync({
-      path,
-      projectName: project.name,
+      project,
       current: revise ? text : undefined,
       feedback: revise ? feedback : undefined,
     })
@@ -202,7 +198,7 @@ function PlanEditor({
         <Button
           variant="outline"
           onClick={async () => {
-            if (!isApproved) await saveDraft.mutateAsync({ path, text })
+            if (!isApproved) await saveDraft.mutateAsync({ project, text })
             onClose()
           }}
           disabled={saveDraft.isPending}
@@ -212,7 +208,7 @@ function PlanEditor({
         </Button>
         <Button
           onClick={async () => {
-            await approve.mutateAsync({ path, text })
+            await approve.mutateAsync({ project, text })
             onClose()
           }}
           disabled={approve.isPending || !text.trim() || isApproved}
