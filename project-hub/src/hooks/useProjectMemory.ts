@@ -62,6 +62,17 @@ export function useProjectMemoryStatus(project: PmProject | null | undefined) {
   })
 }
 
+/** Every memory.md entry, oldest first (for the memory graph). */
+export function useProjectMemoryEntries(project: PmProject | null | undefined) {
+  return useQuery({
+    queryKey: ['project-memory-all', project?.id ?? null],
+    enabled: memoryAvailable && !!project,
+    queryFn: () => invoke<PmEntry[]>('pm_memory', { project: toArg(project!) }),
+    staleTime: 10_000,
+    refetchOnWindowFocus: true,
+  })
+}
+
 /** Write the brief into the Stash folder; with a code folder, link it and install the Claude Code hooks. */
 export function useSetupProjectMemory() {
   const qc = useQueryClient()
