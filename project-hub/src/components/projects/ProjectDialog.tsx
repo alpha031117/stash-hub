@@ -3,11 +3,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { FileText, FolderOpen, Paperclip, X } from 'lucide-react'
-import {
-  useCreateProject,
-  useUpdateProject,
-  type Project,
-} from '@/hooks/useProjects'
+import { useCreateProject, useUpdateProject, type Project } from '@/hooks/useProjects'
 import { useUiStore } from '@/stores/uiStore'
 import { useCompanies } from '@/hooks/useCompanies'
 import {
@@ -17,38 +13,16 @@ import {
   pickRequirementFiles,
   useSetupProjectMemory,
 } from '@/hooks/useProjectMemory'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import {
-  Form,
-  FormControl,
-  FormDescription,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
+import { FillWithStasher } from '@/components/projects/FillWithStasher'
 
-const COLORS = [
-  '#6366f1', '#8b5cf6', '#ec4899', '#ef4444',
-  '#f97316', '#eab308', '#22c55e', '#06b6d4',
-]
+const COLORS = ['#6366f1', '#8b5cf6', '#ec4899', '#ef4444', '#f97316', '#eab308', '#22c55e', '#06b6d4']
 
 function makeSchema(requireObjectives: boolean, requireCompany: boolean) {
   return z.object({
@@ -57,9 +31,7 @@ function makeSchema(requireObjectives: boolean, requireCompany: boolean) {
     description: z.string().optional(),
     status: z.enum(['active', 'on_hold', 'completed', 'archived']),
     color: z.string(),
-    objectives: requireObjectives
-      ? z.string().trim().min(1, 'Describe what this project should achieve')
-      : z.string(),
+    objectives: requireObjectives ? z.string().trim().min(1, 'Describe what this project should achieve') : z.string(),
     success_criteria: z.string(),
     local_path: z.string(),
     repo_url: z.string(),
@@ -99,6 +71,7 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
   const [created, setCreated] = useState<Project | null>(null)
   const [files, setFiles] = useState<string[]>([])
   const [setupError, setSetupError] = useState<string | null>(null)
+  const [drafting, setDrafting] = useState(false)
   const existing = project ?? created
   const isEdit = !!project
   const activeCompanyId = useUiStore((s) => s.activeCompanyId)
@@ -178,6 +151,7 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
   }
 
   const selectedColor = form.watch('color')
+  const codePath = form.watch('local_path')
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -244,12 +218,7 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
                 <FormItem>
                   <FormLabel>Description</FormLabel>
                   <FormControl>
-                    <Textarea
-                      placeholder="Optional overview…"
-                      className="resize-none"
-                      rows={2}
-                      {...field}
-                    />
+                    <Textarea placeholder="Optional overview…" className="resize-none" rows={2} {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -267,7 +236,9 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
                         <SelectTrigger>
                           <SelectValue>
                             {(v: string) =>
-                              ({ active: 'Active', on_hold: 'On Hold', completed: 'Completed', archived: 'Archived' }[v] ?? v)
+                              ({ active: 'Active', on_hold: 'On Hold', completed: 'Completed', archived: 'Archived' })[
+                                v
+                              ] ?? v
                             }
                           </SelectValue>
                         </SelectTrigger>
@@ -312,11 +283,35 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
             </div>
 
             <Separator />
-            <div>
-              <h3 className="text-sm font-medium">Project brief</h3>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Shared with every Claude account working in the project folder.
-              </p>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-medium">Project brief</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Shared with every Claude account working in the project folder.
+                </p>
+              </div>
+              {memoryAvailable && (
+                <FillWithStasher
+                  current={() => {
+                    const v = form.getValues()
+                    return {
+                      name: v.name,
+                      codePath: v.local_path,
+                      objectives: v.objectives,
+                      successCriteria: v.success_criteria,
+                    }
+                  }}
+                  projectId={existing?.id ?? null}
+                  files={files}
+                  hasCode={!!codePath.trim()}
+                  onBusy={setDrafting}
+                  onFill={(d) => {
+                    const opts = { shouldDirty: true, shouldValidate: true }
+                    if (d.objectives) form.setValue('objectives', d.objectives, opts)
+                    if (d.successCriteria) form.setValue('success_criteria', d.successCriteria, opts)
+                  }}
+                />
+              )}
             </div>
 
             <FormField
@@ -326,12 +321,7 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
                 <FormItem>
                   <FormLabel>Objectives</FormLabel>
                   <FormControl>
-                    <Textarea
-                      placeholder="What are we building, and why?"
-                      className="resize-y"
-                      rows={3}
-                      {...field}
-                    />
+                    <Textarea placeholder="What are we building, and why?" className="resize-y" rows={3} {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -391,10 +381,9 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
                         </Button>
                       </div>
                       <FormDescription>
-                        The brief, plan, progress and memory live in this project's Stash folder
-                        (<code>~/Stash</code>). If the project has code, pick its folder: Claude
-                        sessions there then load them automatically (StashHub adds a link and the
-                        hooks to <code>.claude/settings.json</code>).
+                        The brief, plan, progress and memory live in this project's Stash folder (<code>~/Stash</code>).
+                        If the project has code, pick its folder: Claude sessions there then load them automatically
+                        (StashHub adds a link and the hooks to <code>.claude/settings.json</code>).
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
@@ -404,12 +393,7 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-medium">Requirement files</span>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={addFiles}
-                    >
+                    <Button type="button" variant="outline" size="sm" onClick={addFiles}>
                       <Paperclip className="size-3.5" />
                       Attach
                     </Button>
@@ -421,11 +405,7 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
                   ) : (
                     <ul className="space-y-1">
                       {files.map((f) => (
-                        <li
-                          key={f}
-                          className="flex items-center gap-2 rounded-md border px-2 py-1 text-sm"
-                          title={f}
-                        >
+                        <li key={f} className="flex items-center gap-2 rounded-md border px-2 py-1 text-sm" title={f}>
                           <FileText className="size-3.5 shrink-0 text-muted-foreground" />
                           <span className="truncate flex-1">{fileLabel(f)}</span>
                           <button
@@ -458,7 +438,7 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={form.formState.isSubmitting}>
+              <Button type="submit" disabled={form.formState.isSubmitting || drafting}>
                 {isEdit || created ? 'Save' : 'Create'}
               </Button>
             </div>

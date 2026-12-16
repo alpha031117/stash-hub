@@ -17,7 +17,7 @@ use github::{gh_pr_states, gh_token_clear, gh_token_from_claude, gh_token_set, g
 use tauri::Manager;
 use google::{google_disconnect, google_exchange_code, google_fetch_meetings, google_is_connected};
 use project_memory::{
-    pm_approve_plan, pm_draft_plan, pm_memory, pm_reveal, pm_save_plan_draft, pm_setup, pm_status, pm_write_board, stash_root_info,
+    pm_approve_plan, pm_draft_brief, pm_draft_plan, pm_memory, pm_reveal, pm_save_plan_draft, pm_setup, pm_status, pm_write_board, stash_root_info,
     stash_root_set,
 };
 
@@ -55,6 +55,7 @@ pub fn run() {
             pm_status,
             pm_setup,
             pm_draft_plan,
+            pm_draft_brief,
             pm_save_plan_draft,
             pm_approve_plan,
             pm_write_board,
