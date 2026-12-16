@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   ChevronRight,
@@ -65,6 +66,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
+import { useUiStore } from '@/stores/uiStore'
+import { useSidebarSlot } from '@/stores/sidebarSlot'
 
 // Claude page: several Claude accounts on one machine, and Claude Code
 // sessions run as any of them. A session is one conversation shown as a chat
@@ -139,6 +142,7 @@ function ClaudePage() {
   const newAs = () => setNewOpen({ account: selected?.id ?? null })
   // The whole left column folds into a strip of icons (saved).
   const [folded, setFolded] = useState(() => localStorage.getItem(FOLDED_KEY) === '1')
+  const slot = useSidebarSlot((s) => s.el)
   const fold = (v: boolean) => {
     setFolded(v)
     localStorage.setItem(FOLDED_KEY, v ? '1' : '0')
@@ -147,16 +151,19 @@ function ClaudePage() {
   return (
     <div className="-m-6 flex h-[calc(100%+3rem)] min-h-0 flex-1">
       {folded ? (
-        <Rail
-          accounts={list}
-          selected={selected}
-          sessions={shown}
-          activeId={activeId}
-          onSelect={select}
-          onOpen={setActive}
-          onNew={newAs}
-          onUnfold={() => fold(false)}
-        />
+        slot &&
+        createPortal(
+          <SidebarSessions
+            accounts={list}
+            selected={selected}
+            sessions={shown}
+            activeId={activeId}
+            onSelect={select}
+            onOpen={setActive}
+            onNew={newAs}
+          />,
+          slot,
+        )
       ) : (
         <aside className="flex w-80 shrink-0 flex-col border-r">
           <div className="flex items-center justify-between px-4 pt-4 pb-2">
@@ -219,7 +226,7 @@ function ClaudePage() {
 
       <section className="flex flex-1 min-w-0 min-h-0">
         <div className="flex min-w-0 flex-1 flex-col">
-          <SessionHeader session={active} />
+          <SessionHeader session={active} onUnfold={folded ? () => fold(false) : undefined} />
           <div className="relative flex-1 min-h-0">
             {active && !active.signIn && (
               <UsageTab
@@ -315,8 +322,12 @@ function initials(label: string) {
     .join('')
 }
 
-/** The left column folded: account avatars (click to select), that account's sessions and New session. */
-function Rail({
+/**
+ * The Claude column folded: its accounts (click to select), that account's
+ * sessions and New session, shown in the app sidebar under the menu (the
+ * user's choice: one column, not two). Icons when the sidebar is narrow.
+ */
+function SidebarSessions({
   accounts,
   selected,
   sessions,
@@ -324,7 +335,6 @@ function Rail({
   onSelect,
   onOpen,
   onNew,
-  onUnfold,
 }: {
   accounts: ClaudeAccount[]
   selected: ClaudeAccount | null
@@ -333,63 +343,61 @@ function Rail({
   onSelect: (id: string) => void
   onOpen: (id: string) => void
   onNew: () => void
-  onUnfold: () => void
 }) {
-  const item = 'flex size-10 items-center justify-center rounded-lg'
+  const wide = useUiStore((s) => s.sidebarOpen)
+  const row = cn('flex w-full items-center gap-2.5 rounded-md text-sm', wide ? 'px-2 py-1' : 'h-10 justify-center')
   return (
-    <aside className="flex w-14 shrink-0 flex-col items-center gap-1 border-r py-3">
-      <button
-        type="button"
-        onClick={onUnfold}
-        title="Expand"
-        className={cn(item, 'mb-1 text-muted-foreground hover:bg-muted hover:text-foreground')}
-      >
-        <PanelLeftOpen className="size-4" />
-      </button>
+    <div className="mt-2 space-y-0.5 border-t pt-2">
+      {wide && <p className="px-2 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Claude</p>}
       {accounts.map((a) => (
         <button
           key={a.id}
           type="button"
           onClick={() => onSelect(a.id)}
-          title={`${a.label}${a.status?.email ? ` · ${a.status.email}` : ''}`}
-          className={cn(item, a.id === selected?.id ? 'bg-muted' : 'hover:bg-muted/60')}
+          title={wide ? undefined : `${a.label}${a.status?.email ? ` · ${a.status.email}` : ''}`}
+          className={cn(row, a.id === selected?.id ? 'bg-sidebar-accent' : 'hover:bg-sidebar-accent/60')}
         >
           <Avatar account={a} />
+          {wide && <span className="truncate">{a.label}</span>}
         </button>
       ))}
-      <div className="my-1 w-8 border-t" />
-      <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto">
-        {sessions.map((s) => {
-          const Icon = s.remote ? Radio : s.kind === 'terminal' ? SquareTerminal : MessageSquare
-          return (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => onOpen(s.id)}
-              title={`${s.title} · ${s.kind === 'chat' ? 'Chat' : 'Terminal'}`}
-              className={cn(
-                item,
-                'relative text-muted-foreground hover:text-foreground',
-                s.id === activeId ? 'bg-muted text-foreground' : 'hover:bg-muted/60',
-              )}
-            >
+      <div className="mx-auto my-1 w-8 border-t" />
+      {sessions.map((s) => {
+        const Icon = s.remote ? Radio : s.kind === 'terminal' ? SquareTerminal : MessageSquare
+        return (
+          <button
+            key={s.id}
+            type="button"
+            onClick={() => onOpen(s.id)}
+            title={wide ? undefined : `${s.title} · ${s.kind === 'chat' ? 'Chat' : 'Terminal'}`}
+            className={cn(
+              row,
+              'relative text-muted-foreground hover:text-foreground',
+              s.id === activeId ? 'bg-sidebar-accent text-foreground' : 'hover:bg-sidebar-accent/60',
+            )}
+          >
+            <span className="flex size-8 shrink-0 items-center justify-center">
               <Icon className="size-4" />
-              {isRunning(s) && <span className="absolute right-2 top-2 size-1.5 rounded-full bg-green-500" />}
-            </button>
-          )
-        })}
-        <button
-          type="button"
-          onClick={onNew}
-          title={selected ? `New session as ${selected.label}` : 'New session'}
-          className={cn(item, 'text-muted-foreground hover:bg-muted/60 hover:text-foreground')}
-        >
-          <span className="flex size-8 items-center justify-center rounded-full border border-dashed">
-            <Plus className="size-4" />
-          </span>
-        </button>
-      </div>
-    </aside>
+            </span>
+            {wide && <span className="min-w-0 flex-1 truncate text-left">{s.title}</span>}
+            {isRunning(s) && (
+              <span className={cn('size-1.5 rounded-full bg-green-500', !wide && 'absolute right-1.5 top-2')} />
+            )}
+          </button>
+        )
+      })}
+      <button
+        type="button"
+        onClick={onNew}
+        title={selected ? `New session as ${selected.label}` : 'New session'}
+        className={cn(row, 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground')}
+      >
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-full border border-dashed">
+          <Plus className="size-4" />
+        </span>
+        {wide && <span className="truncate">New session</span>}
+      </button>
+    </div>
   )
 }
 
@@ -754,7 +762,7 @@ function Splitter() {
 }
 
 /** Chat ⇄ terminal switch, Remote Control and the panel toggle for the open session. */
-function SessionHeader({ session }: { session: ClaudeSession | null }) {
+function SessionHeader({ session, onUnfold }: { session: ClaudeSession | null; onUnfold?: () => void }) {
   const panel = usePanel()
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -794,6 +802,16 @@ function SessionHeader({ session }: { session: ClaudeSession | null }) {
 
   return (
     <div className="flex h-11 shrink-0 items-center gap-3 border-b px-3">
+      {onUnfold && (
+        <button
+          type="button"
+          onClick={onUnfold}
+          title="Show the Claude column"
+          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <PanelLeftOpen className="size-4" />
+        </button>
+      )}
       {session && !session.signIn && (
         <div className="flex items-center gap-0.5 rounded-lg bg-muted p-0.5">
           {tab('chat', MessageSquare, 'Chat')}
