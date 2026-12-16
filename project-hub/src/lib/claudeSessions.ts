@@ -643,7 +643,10 @@ export async function closeSession(id: string) {
     const snapshots = { ...s.snapshots }
     delete chats[id]
     delete snapshots[id]
-    return { sessions, chats, snapshots, activeId: s.activeId === id ? (sessions.at(-1)?.id ?? null) : s.activeId }
+    // Next: the newest session of the same account, so the Claude page stays on that account.
+    const account = s.sessions.find((x) => x.id === id)?.accountId
+    const next = sessions.findLast((x) => x.accountId === account)?.id ?? null
+    return { sessions, chats, snapshots, activeId: s.activeId === id ? next : s.activeId }
   })
 }
 
