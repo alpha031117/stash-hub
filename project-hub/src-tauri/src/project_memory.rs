@@ -788,7 +788,7 @@ pub(crate) fn claude_command(home: Option<PathBuf>) -> Vec<PathBuf> {
     candidates
 }
 
-async fn run_claude(cwd: &Path, add_dir: Option<&Path>, prompt: String, home: Option<PathBuf>) -> Result<String, String> {
+async fn run_claude(cwd: &Path, add_dirs: &[PathBuf], prompt: String, home: Option<PathBuf>) -> Result<String, String> {
     use tokio::io::AsyncWriteExt;
 
     let mut last_err = String::from("claude not found");
@@ -802,7 +802,7 @@ async fn run_claude(cwd: &Path, add_dir: Option<&Path>, prompt: String, home: Op
             "--permission-mode", "dontAsk",
             "--no-session-persistence",
         ]);
-        if let Some(d) = add_dir {
+        for d in add_dirs {
             cmd.arg("--add-dir").arg(d);
         }
         cmd.current_dir(cwd)
@@ -843,7 +843,7 @@ async fn run_claude(cwd: &Path, add_dir: Option<&Path>, prompt: String, home: Op
                 .and_then(Value::as_str)
                 .map(strip_fence)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Claude returned an empty plan".to_string()),
+                .ok_or_else(|| "Claude returned an empty reply".to_string()),
             Some(v) => Err(format!("Claude Code reported an error: {}", v.get("result").and_then(Value::as_str).unwrap_or("unknown"))),
             None => {
                 let err = String::from_utf8_lossy(&out.stderr);
@@ -874,10 +874,133 @@ pub async fn pm_draft_plan(
     let feedback = feedback.filter(|f| !f.trim().is_empty());
     let prompt = plan_prompt(&project.name, &dir, code.is_some(), current.as_deref(), feedback.as_deref());
     let cwd = code.clone().unwrap_or_else(|| dir.clone());
-    let add = code.as_ref().map(|_| dir.as_path());
-    let plan = run_claude(&cwd, add, prompt, home_of(&app).ok()).await?;
+    let add: Vec<PathBuf> = code.as_ref().map(|_| vec![dir.clone()]).unwrap_or_default();
+    let plan = run_claude(&cwd, &add, prompt, home_of(&app).ok()).await?;
     fs::write(dir.join(DRAFT_FILE), &plan).map_err(|e| format!("save draft: {e}"))?;
     Ok(plan)
+}
+
+/// Objectives and success criteria drafted by Claude for the brief form ("Fill up with Stasher").
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefDraft {
+    objectives: String,
+    success_criteria: String,
+}
+
+/// A requirement file on disk: an absolute path the user just attached, or
+/// `requirements/…` (older: `.stashhub/requirements/…`) inside the Stash folder.
+fn requirement_path(stash: Option<&Path>, f: &str) -> Option<PathBuf> {
+    let normalized = rel(f);
+    let stored = normalized
+        .strip_prefix(".stashhub/")
+        .unwrap_or(&normalized)
+        .strip_prefix("requirements/")
+        .map(|n| format!("{REQ_DIR}/{n}"));
+    match stored {
+        Some(s) => stash.map(|d| d.join(s)),
+        None => Some(PathBuf::from(f)),
+    }
+    .filter(|p| p.is_file())
+}
+
+fn brief_prompt(name: &str, files: &[PathBuf], from_code: bool, objectives: &str, success: &str) -> String {
+    let source = if from_code {
+        "The current folder holds the project's code. Read its README, CLAUDE.md or AGENTS.md, the other \
+top-level and docs/ Markdown files, and the package manifests (package.json, Cargo.toml, pyproject.toml \
+and the like), and skim the folder layout. Work out what the project is for and what it must do from \
+what you find."
+            .to_string()
+    } else {
+        let list: Vec<String> = files.iter().map(|p| format!("- {}", p.to_string_lossy().replace('\\', "/"))).collect();
+        format!(
+            "Read every one of these requirement files (the Read tool opens PDFs and images too), and base \
+everything on them:\n{}",
+            list.join("\n")
+        )
+    };
+    let mut p = format!(
+        "You are filling in the brief for the StashHub project \"{name}\". Write two fields:\n\
+1. Objectives: what is being built, for whom and why. 2-5 short bullet points.\n\
+2. What success looks like: concrete, checkable deliverables and acceptance criteria. 3-8 bullet points.\n\n\
+{source}\n\n\
+Rules: do not invent requirements; leave out anything you can't support from what you read. Write each \
+field as plain Markdown bullets (\"- \"), in plain language. Do not create or modify any files."
+    );
+    if !objectives.trim().is_empty() || !success.trim().is_empty() {
+        p.push_str(&format!(
+            "\n\nThe user's draft so far (keep what's right, improve and complete the rest):\n\
+<objectives>\n{}\n</objectives>\n<success>\n{}\n</success>",
+            objectives.trim(),
+            success.trim()
+        ));
+    }
+    p.push_str("\n\nReply with only a JSON object, no preamble: {\"objectives\": \"...\", \"successCriteria\": \"...\"}");
+    p
+}
+
+/// The JSON object in Claude's reply (it may add a fence or a sentence around it).
+fn parse_brief(reply: &str) -> Result<BriefDraft, String> {
+    let (start, end) = (reply.find('{'), reply.rfind('}'));
+    let v: Value = match (start, end) {
+        (Some(a), Some(b)) if b > a => serde_json::from_str(&reply[a..=b]).map_err(|e| format!("Claude's reply wasn't valid JSON: {e}"))?,
+        _ => return Err("Claude didn't reply with the two fields.".into()),
+    };
+    let field = |k: &str| v.get(k).and_then(Value::as_str).map(|s| s.trim().to_string()).unwrap_or_default();
+    let d = BriefDraft { objectives: field("objectives"), success_criteria: field("successCriteria") };
+    if d.objectives.is_empty() && d.success_criteria.is_empty() {
+        return Err("Claude returned empty fields.".into());
+    }
+    Ok(d)
+}
+
+/// "Fill up with Stasher": Claude Code (read-only) drafts the brief's objectives and
+/// success criteria from the attached requirement files (`source` = "files") or by
+/// reading the code folder's Markdown and manifests (`source` = "code"). Works for a
+/// project that isn't saved yet: files may be absolute paths, and `project_id` is optional.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn pm_draft_brief(
+    app: tauri::AppHandle,
+    name: String,
+    project_id: Option<String>,
+    code_path: Option<String>,
+    files: Vec<String>,
+    source: String,
+    objectives: Option<String>,
+    success_criteria: Option<String>,
+) -> Result<BriefDraft, String> {
+    let stash = project_id.as_deref().and_then(|id| find_project_dir(&root_of(&app).ok()?, id));
+    let code = code_path.map(PathBuf::from).filter(|c| c.is_dir());
+    let name = if name.trim().is_empty() { "untitled".to_string() } else { name.trim().to_string() };
+    let (cwd, add, prompt) = match source.as_str() {
+        "code" => {
+            let code = code.ok_or("Pick the project's code folder first: Stasher reads it to fill the brief.")?;
+            let prompt = brief_prompt(&name, &[], true, objectives.as_deref().unwrap_or(""), success_criteria.as_deref().unwrap_or(""));
+            (code, Vec::new(), prompt)
+        }
+        "files" => {
+            let paths: Vec<PathBuf> = files.iter().filter_map(|f| requirement_path(stash.as_deref(), f)).collect();
+            if paths.is_empty() {
+                return Err("Attach at least one requirement file first: Stasher reads them to fill the brief.".into());
+            }
+            // Claude may only read inside its folders: run in the first file's folder and add the others.
+            let mut dirs: Vec<PathBuf> = Vec::new();
+            for p in &paths {
+                if let Some(d) = p.parent().map(Path::to_path_buf) {
+                    if !dirs.contains(&d) {
+                        dirs.push(d);
+                    }
+                }
+            }
+            let cwd = dirs.remove(0);
+            let prompt = brief_prompt(&name, &paths, false, objectives.as_deref().unwrap_or(""), success_criteria.as_deref().unwrap_or(""));
+            (cwd, dirs, prompt)
+        }
+        other => return Err(format!("Unknown source {other}.")),
+    };
+    let reply = run_claude(&cwd, &add, prompt, home_of(&app).ok()).await?;
+    parse_brief(&reply)
 }
 
 fn save_draft_in(root: &Path, p: &PmProject, text: &str) -> Result<(), String> {
@@ -1084,6 +1207,29 @@ mod tests {
     }
 
     /// Calls the real Claude Code CLI (uses the signed-in account). Run with:
+    /// "Fill up with Stasher" against the real CLI, from a requirement file and from a code folder.
+    /// cargo test --lib brief_draft_live -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn brief_draft_live() {
+        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+        let src = tmp("brief-live-files");
+        fs::write(src.join("spec.md"), "# CSV export\n\n1. Users export the table as CSV.\n2. Export must finish in under 5 seconds for 10k rows.\n3. Admins can schedule a weekly export by email.\n").unwrap();
+        let files = vec![src.join("spec.md")];
+        let reply = run_claude(&src, &[], brief_prompt("Demo", &files, false, "", ""), home.clone()).await.expect("claude run (files)");
+        let d = parse_brief(&reply).expect("brief from files");
+        println!("FROM FILES\n{}\n---\n{}\n", d.objectives, d.success_criteria);
+        assert!(d.success_criteria.to_lowercase().contains("5 second") || d.success_criteria.contains("10k") || d.success_criteria.contains("10,000"));
+
+        let code = tmp("brief-live-code");
+        fs::write(code.join("README.md"), "# tally\n\nA command-line tool that counts words, lines and characters in text files, like wc, but also prints the 10 most common words. Must handle files over 1 GB without loading them into memory.\n").unwrap();
+        fs::write(code.join("Cargo.toml"), "[package]\nname = \"tally\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+        let reply = run_claude(&code, &[], brief_prompt("tally", &[], true, "", ""), home).await.expect("claude run (code)");
+        let d = parse_brief(&reply).expect("brief from code");
+        println!("FROM CODE\n{}\n---\n{}", d.objectives, d.success_criteria);
+        assert!(d.objectives.to_lowercase().contains("word"));
+    }
+
     /// cargo test --lib plan_draft_live -- --ignored --nocapture
     #[tokio::test]
     #[ignore]
@@ -1098,11 +1244,32 @@ mod tests {
         let dir = PathBuf::from(s.stash_dir);
 
         let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
-        let plan = run_claude(&dir, None, plan_prompt("Demo", &dir, false, None, None), home).await.expect("claude run");
+        let plan = run_claude(&dir, &[], plan_prompt("Demo", &dir, false, None, None), home).await.expect("claude run");
         println!("{plan}");
         assert!(plan.contains("## Phases"), "plan has phases");
         assert!(plan.to_lowercase().contains("spec.md"), "requirements cite the file");
         assert!(!dir.join("src").exists(), "Claude did not write files");
+    }
+
+    #[test]
+    fn brief_reply_and_paths() {
+        let d = parse_brief("Here it is:\n```json\n{\"objectives\": \"- Build X\", \"successCriteria\": \"- X ships\"}\n```").unwrap();
+        assert_eq!(d, BriefDraft { objectives: "- Build X".into(), success_criteria: "- X ships".into() });
+        assert!(parse_brief("no json here").is_err());
+        assert!(parse_brief("{\"objectives\": \"\", \"successCriteria\": \"\"}").is_err());
+
+        let dir = std::env::temp_dir().join(format!("pm-brief-{}", std::process::id()));
+        fs::create_dir_all(dir.join("requirements")).unwrap();
+        fs::write(dir.join("requirements").join("spec.md"), "x").unwrap();
+        assert_eq!(requirement_path(Some(&dir), "requirements/spec.md"), Some(dir.join("requirements").join("spec.md")));
+        assert_eq!(requirement_path(Some(&dir), ".stashhub/requirements/spec.md"), Some(dir.join("requirements").join("spec.md")));
+        assert_eq!(requirement_path(None, "requirements/spec.md"), None);
+        let abs = dir.join("requirements").join("spec.md").to_string_lossy().into_owned();
+        assert!(requirement_path(None, &abs).is_some());
+        let p = brief_prompt("Demo", &[dir.join("a.pdf")], false, "", "");
+        assert!(p.contains("a.pdf") && p.contains("successCriteria") && !p.contains("<objectives>"));
+        assert!(brief_prompt("Demo", &[], true, "- keep me", "").contains("- keep me"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

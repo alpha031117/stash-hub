@@ -163,3 +163,25 @@ export async function pickRequirementFiles(): Promise<string[]> {
 export function fileLabel(p: string): string {
   return p.split(/[\\/]/).pop() ?? p
 }
+
+export type BriefDraft = { objectives: string; successCriteria: string }
+export type BriefSource = 'files' | 'code'
+
+/**
+ * "Fill up with Stasher": Claude Code (read-only) drafts the objectives and
+ * success criteria from the attached requirement files or the code folder's
+ * Markdown and manifests. Works before the project is saved.
+ */
+export function useDraftBrief() {
+  return useMutation({
+    mutationFn: (args: {
+      name: string
+      projectId: string | null
+      codePath: string | null
+      files: string[]
+      source: BriefSource
+      objectives: string
+      successCriteria: string
+    }) => invoke<BriefDraft>('pm_draft_brief', args),
+  })
+}
