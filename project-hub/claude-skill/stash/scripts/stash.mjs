@@ -508,7 +508,32 @@ async function allProjects({ fresh = false } = {}) {
  * session takes path 1 without touching the network.
  * Returns { project, folder, via, linkedNow, ambiguous } or null.
  */
+/** A project's own Stash folder (<root>/<slug>/project.json), when cwd is inside one. */
+function findOwnStashFolder(cwd) {
+  const root = path.resolve(stashRoot())
+  const rel = path.relative(root, path.resolve(cwd))
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null
+  const dir = path.join(root, rel.split(path.sep)[0])
+  const meta = readJson(path.join(dir, 'project.json'))
+  return meta?.stashhubProjectId ? { dir, meta } : null
+}
+
 async function detectProject(cwd) {
+  // Sessions StashHub starts for a project without a code folder run in its
+  // Stash folder: that is the project (no code folder, nothing to link).
+  const own = findOwnStashFolder(cwd)
+  if (own) {
+    let project = { id: own.meta.stashhubProjectId, name: own.meta.name ?? path.basename(own.dir), status: '?' }
+    try {
+      const rows = await fetchProjects(`&id=eq.${project.id}`)
+      if (rows[0]) project = rows[0]
+      else project.missing = true
+    } catch {
+      project.offline = true
+    }
+    return { project, folder: null, stashDir: own.dir, via: 'its Stash folder' }
+  }
+
   const linked = findLinkedFolder(cwd)
   if (linked) {
     const link = readJson(path.join(linked, '.stashhub', 'project.json')) ?? {}
@@ -601,7 +626,7 @@ async function resolveProject(flags) {
   const found = await detectProject(process.cwd())
   if (found?.project?.missing) {
     throw new UserError(
-      `${found.folder} is linked to StashHub project ${found.project.id}, but you can't see it (deleted, or another account or company?).`,
+      `${found.folder ?? found.stashDir} is linked to StashHub project ${found.project.id}, but you can't see it (deleted, or another account or company?).`,
     )
   }
   if (found?.project) return found
@@ -705,9 +730,9 @@ async function hookSessionStart(input) {
       }
     }
 
-    if (!projectHooksActive(cwd, folder)) {
+    if (!projectHooksActive(...[cwd, folder].filter(Boolean))) {
       try {
-        const ctx = JSON.parse(runMemoryHook('session-start', folder, stashDir))?.hookSpecificOutput?.additionalContext
+        const ctx = JSON.parse(runMemoryHook('session-start', folder ?? stashDir, stashDir))?.hookSpecificOutput?.additionalContext
         if (ctx) out.push('', ctx.replace(/^# StashHub project memory\n/, '## Project memory\n'))
       } catch {
         if (stashDir) out.push('', `Read brief.md, plan.md, progress.md and memory.md in ${stashDir} before starting.`)
