@@ -46,7 +46,8 @@ export type PmBrief = {
 /** What the Rust side needs to find or create the project's Stash folder. */
 export type PmProject = { id: string; name: string; local_path?: string | null }
 
-const toArg = (p: PmProject) => ({ id: p.id, name: p.name, codePath: p.local_path || null })
+/** A project as the Rust commands take it. */
+export const projectArg = (p: PmProject) => ({ id: p.id, name: p.name, codePath: p.local_path || null })
 
 const statusKey = (p: PmProject | null | undefined) => ['project-memory', p?.id ?? null, p?.local_path ?? null]
 
@@ -55,7 +56,7 @@ export function useProjectMemoryStatus(project: PmProject | null | undefined) {
     queryKey: statusKey(project),
     enabled: memoryAvailable && !!project,
     // Also creates the Stash folder (and moves an old .stashhub/ in) the first time.
-    queryFn: () => invoke<PmStatus>('pm_status', { project: toArg(project!) }),
+    queryFn: () => invoke<PmStatus>('pm_status', { project: projectArg(project!) }),
     staleTime: 10_000,
     // Agents append to memory while StashHub is in the background.
     refetchOnWindowFocus: true,
@@ -67,7 +68,7 @@ export function useProjectMemoryEntries(project: PmProject | null | undefined) {
   return useQuery({
     queryKey: ['project-memory-all', project?.id ?? null],
     enabled: memoryAvailable && !!project,
-    queryFn: () => invoke<PmEntry[]>('pm_memory', { project: toArg(project!) }),
+    queryFn: () => invoke<PmEntry[]>('pm_memory', { project: projectArg(project!) }),
     staleTime: 10_000,
     refetchOnWindowFocus: true,
   })
@@ -78,7 +79,7 @@ export function useSetupProjectMemory() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ project, brief }: { project: PmProject; brief: PmBrief }) =>
-      invoke<PmStatus>('pm_setup', { project: toArg(project), brief }),
+      invoke<PmStatus>('pm_setup', { project: projectArg(project), brief }),
     onSuccess: (status, { project }) => qc.setQueryData(statusKey(project), status),
   })
 }
@@ -88,7 +89,7 @@ export function useDraftPlan() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ project, current, feedback }: { project: PmProject; current?: string; feedback?: string }) =>
-      invoke<string>('pm_draft_plan', { project: toArg(project), current, feedback }),
+      invoke<string>('pm_draft_plan', { project: projectArg(project), current, feedback }),
     onSuccess: (_plan, { project }) => qc.invalidateQueries({ queryKey: statusKey(project) }),
   })
 }
@@ -97,7 +98,7 @@ export function useSavePlanDraft() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ project, text }: { project: PmProject; text: string }) =>
-      invoke<void>('pm_save_plan_draft', { project: toArg(project), text }),
+      invoke<void>('pm_save_plan_draft', { project: projectArg(project), text }),
     onSuccess: (_r, { project }) => qc.invalidateQueries({ queryKey: statusKey(project) }),
   })
 }
@@ -107,14 +108,14 @@ export function useApprovePlan() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ project, text }: { project: PmProject; text: string }) =>
-      invoke<PmStatus>('pm_approve_plan', { project: toArg(project), text }),
+      invoke<PmStatus>('pm_approve_plan', { project: projectArg(project), text }),
     onSuccess: (status, { project }) => qc.setQueryData(statusKey(project), status),
   })
 }
 
 /** Rewrite the board section of progress.md. Resolves to true when the file changed. */
 export function writeBoard(project: PmProject, board: string) {
-  return invoke<boolean>('pm_write_board', { project: toArg(project), board })
+  return invoke<boolean>('pm_write_board', { project: projectArg(project), board })
 }
 
 export function revealFolder(path: string) {

@@ -1,7 +1,10 @@
+import { useEffect } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 
 import { useAppUpdater } from '@/hooks/useAppUpdater'
 import { useMergeWatcher } from '@/hooks/useMergeWatcher'
+import { claudeAvailable } from '@/hooks/useClaudeAccounts'
+import { startUsagePoller } from '@/lib/claudeUsage'
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute'
 import { AppLayout } from '@/components/layout/AppLayout'
 import { AddToMavisDialog } from '@/components/AddToMavisDialog'
@@ -15,11 +18,14 @@ import { Standup } from '@/pages/Standup'
 import { Notes } from '@/pages/Notes'
 import { ClaudeCode } from '@/pages/ClaudeCode'
 import { Chat } from '@/pages/Chat'
+import { Claude } from '@/pages/Claude'
 
 function App() {
   useAppUpdater()
   // Phase 5: close tasks whose PR merged (app-wide, independent of the page).
   useMergeWatcher()
+  // Claude accounts' usage limits, every 5 minutes in the background.
+  useEffect(() => (claudeAvailable ? startUsagePoller() : undefined), [])
   return (
     <BrowserRouter>
       <Routes>
@@ -91,6 +97,16 @@ function App() {
             <ProtectedRoute>
               <AppLayout>
                 <ClaudeCode />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/claude"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <Claude />
               </AppLayout>
             </ProtectedRoute>
           }

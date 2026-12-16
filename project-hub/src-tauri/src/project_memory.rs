@@ -128,6 +128,16 @@ fn home_of(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path().home_dir().map_err(|e| format!("cannot resolve home dir: {e}"))
 }
 
+/// Where a Claude Code session for this project runs: its code folder when it
+/// exists on this machine, else its Stash folder (created if missing). The
+/// stash skill recognises both, so either way the session loads the project's memory.
+pub(crate) fn session_dir(app: &tauri::AppHandle, p: &PmProject) -> Result<PathBuf, String> {
+    if let Some(code) = p.code().filter(|c| c.is_dir()) {
+        return Ok(code);
+    }
+    Ok(ensure_project_dir(&root_of(app)?, p)?.0)
+}
+
 fn root_of(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(stash_root(&home_of(app)?))
 }
