@@ -13,7 +13,7 @@ use serde::Serialize;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
 
-const LABEL: &str = "stashhub-browser";
+pub(crate) const LABEL: &str = "stashhub-browser";
 
 #[derive(Serialize, Clone)]
 struct NavEvent {

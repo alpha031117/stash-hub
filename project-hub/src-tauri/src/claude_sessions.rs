@@ -135,6 +135,18 @@ pub struct TermStart {
     /// A plain shell (PowerShell on Windows) instead of `claude`: the right panel's terminal.
     #[serde(default)]
     shell: bool,
+    /// Give this `claude` the built-in browser's tools (not for sign-in terminals).
+    #[serde(default)]
+    browser: bool,
+}
+
+/// `--mcp-config <file>` for StashHub's browser tools, when their server is running.
+/// Last on the command line: the option takes every value after it.
+fn browser_tools(app: &tauri::AppHandle) -> Vec<String> {
+    app.try_state::<crate::browser_mcp::BrowserMcp>()
+        .and_then(|s| s.config.clone())
+        .map(|p| vec!["--mcp-config".into(), p.to_string_lossy().into_owned()])
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -165,6 +177,9 @@ pub fn term_start(app: tauri::AppHandle, opts: TermStart) -> Result<String, Stri
         cmd.arg("-NoLogo");
     }
     cmd.args(&opts.args);
+    if opts.browser && !opts.shell {
+        cmd.args(browser_tools(&app));
+    }
     cmd.cwd(&cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
@@ -296,6 +311,7 @@ pub fn chat_start(app: tauri::AppHandle, opts: ChatStart) -> Result<String, Stri
         std::process::Command::new(&exe)
     };
     cmd.args(chat_args(&opts))
+        .args(browser_tools(&app))
         .current_dir(&cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

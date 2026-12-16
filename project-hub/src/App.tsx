@@ -1,10 +1,11 @@
 import { useEffect } from 'react'
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom'
 
 import { useAppUpdater } from '@/hooks/useAppUpdater'
 import { useMergeWatcher } from '@/hooks/useMergeWatcher'
 import { claudeAvailable } from '@/hooks/useClaudeAccounts'
 import { startUsagePoller } from '@/lib/claudeUsage'
+import { startBrowserBridge } from '@/lib/claudePanel'
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute'
 import { AppLayout } from '@/components/layout/AppLayout'
 import { AddToMavisDialog } from '@/components/AddToMavisDialog'
@@ -20,6 +21,13 @@ import { ClaudeCode } from '@/pages/ClaudeCode'
 import { Chat } from '@/pages/Chat'
 import { Claude } from '@/pages/Claude'
 
+/** Claude's browser tools need the Claude page (the panel lives there): switch to it when they're used. */
+function BrowserBridge() {
+  const navigate = useNavigate()
+  useEffect(() => startBrowserBridge(() => window.location.pathname !== '/claude' && navigate('/claude')), [navigate])
+  return null
+}
+
 function App() {
   useAppUpdater()
   // Phase 5: close tasks whose PR merged (app-wide, independent of the page).
@@ -28,6 +36,7 @@ function App() {
   useEffect(() => (claudeAvailable ? startUsagePoller() : undefined), [])
   return (
     <BrowserRouter>
+      {claudeAvailable && <BrowserBridge />}
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/signup" element={<Signup />} />

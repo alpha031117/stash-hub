@@ -383,6 +383,8 @@ export async function startTerminal(opts: StartTerminal): Promise<string> {
         cols: term.cols,
         rows: term.rows,
         shell: !!opts.shell,
+        // Claude gets the built-in browser's tools, except when signing in.
+        browser: !opts.signIn,
       },
     })
   } catch (err) {

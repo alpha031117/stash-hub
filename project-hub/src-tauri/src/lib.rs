@@ -2,6 +2,7 @@ mod agent_setup;
 mod claude_accounts;
 mod claude_sessions;
 mod browser;
+mod browser_mcp;
 mod workspace;
 mod claude_code;
 mod github;
@@ -37,6 +38,9 @@ pub fn run() {
                         .build(),
                 )?;
             }
+            // Claude sessions get the built-in browser as MCP tools (see browser_mcp.rs).
+            let config = browser_mcp::start(app.handle());
+            app.manage(browser_mcp::BrowserMcp { config });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

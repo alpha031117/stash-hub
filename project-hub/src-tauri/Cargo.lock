@@ -95,6 +95,9 @@ dependencies = [
  "tauri-plugin-shell",
  "tauri-plugin-updater",
  "tokio",
+ "uuid",
+ "webview2-com",
+ "windows",
 ]
 
 [[package]]
