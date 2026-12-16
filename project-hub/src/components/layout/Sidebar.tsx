@@ -12,6 +12,7 @@ import {
   PanelLeftOpen,
 } from 'lucide-react'
 import { useUiStore } from '@/stores/uiStore'
+import { useSidebarSlot } from '@/stores/sidebarSlot'
 import { CompanySwitcher } from '@/components/layout/CompanySwitcher'
 import { cn } from '@/lib/utils'
 
@@ -30,6 +31,7 @@ export function Sidebar() {
   // Collapsed = icons only; the choice is kept (uiStore is persisted).
   const open = useUiStore((s) => s.sidebarOpen)
   const setOpen = useUiStore((s) => s.setSidebarOpen)
+  const setSlot = useSidebarSlot((s) => s.setEl)
 
   return (
     <aside
@@ -64,6 +66,8 @@ export function Sidebar() {
             {open && <span className="truncate">{label}</span>}
           </NavLink>
         ))}
+        {/* Filled by the page, e.g. the Claude page's accounts and sessions. */}
+        <div ref={setSlot} />
       </nav>
 
       <div className="border-t p-2">
