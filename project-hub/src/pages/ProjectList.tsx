@@ -234,7 +234,7 @@ export function ProjectList() {
         open={createOpen}
         onOpenChange={setCreateOpen}
         // Kickoff: go straight to the project and, if its folder is linked, the plan.
-        onCreated={(p, folderLinked) => navigate(`/projects/${p.id}`, { state: { openPlan: folderLinked } })}
+        onCreated={(p, stashReady) => navigate(`/projects/${p.id}`, { state: { openPlan: stashReady } })}
       />
       <ProjectDialog
         open={!!editTarget}

@@ -1,17 +1,28 @@
-// Shared, account-independent project memory for Claude Code.
+// Shared, account-independent project knowledge for Claude Code.
 //
-// The user runs Claude under more than one account (desktop app + CLI). Their
-// own memories don't overlap, so StashHub keeps one memory per project *inside
-// the project folder*, where every account can read and write it:
+// The user runs Claude under more than one account (desktop app + CLI) whose
+// own memories don't overlap. StashHub keeps each project's knowledge in one
+// central Stash folder (default `~/Stash`, see `stash_root`), created as soon as
+// the project exists, so it needs no code folder:
 //
-//   <project>/.stashhub/project.json          — link back to the StashHub project
-//   <project>/.stashhub/objectives.md         — the brief (objectives, success, requirement files)
-//   <project>/.stashhub/requirements/*        — copies of the requirement files
-//   <project>/.stashhub/memory.md             — append-only log, one `## ` entry per finished task
-//   <project>/.stashhub/project.md            — the phased plan the user approved (drafted by Claude)
-//   <project>/.stashhub/project.draft.md      — the plan while it is being drafted / edited
-//   <project>/.stashhub/hooks/memory-hook.mjs — SessionStart / Stop hook (see resources/)
-//   <project>/.claude/settings.json           — hooks merged in (existing settings kept)
+//   <stash>/<project>/project.json        — link back to the StashHub project
+//   <stash>/<project>/brief.md            — the brief (objectives, success, requirement files)
+//   <stash>/<project>/requirements/*      — copies of the requirement files
+//   <stash>/<project>/plan.md             — the phased plan the user approved (drafted by Claude)
+//   <stash>/<project>/plan.draft.md       — the plan while it is being drafted / edited
+//   <stash>/<project>/memory.md           — append-only log, one `## ` entry per finished task
+//   <stash>/<project>/progress.md         — "where things stand" (Claude) + board snapshot (StashHub)
+//
+// A code folder (`projects.local_path`) is optional. When set, it only gets a
+// link and the hooks that load the Stash folder into Claude sessions there:
+//
+//   <code>/.stashhub/project.json          — project id + the Stash folder
+//   <code>/.stashhub/hooks/memory-hook.mjs — SessionStart / Stop hook
+//   <code>/.claude/settings.json           — hooks merged in (existing settings kept)
+//
+// Older versions kept everything in <code>/.stashhub/; it is moved into the
+// Stash folder the first time the project is opened (`migrate_legacy`).
+// Same layout and rules as claude-skill/stash/scripts/stash.mjs and memory-hook.mjs.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,17 +32,45 @@ use serde_json::{json, Map, Value};
 
 const HOOK_SCRIPT: &str = include_str!("../../claude-skill/stash/scripts/memory-hook.mjs");
 const HOOK_MARKER: &str = ".stashhub/hooks/memory-hook.mjs";
-const STORE: &str = ".stashhub";
+const LINK_DIR: &str = ".stashhub";
+
+const META: &str = "project.json";
+const BRIEF: &str = "brief.md";
+const PLAN_FILE: &str = "plan.md";
+const DRAFT_FILE: &str = "plan.draft.md";
+const MEMORY: &str = "memory.md";
+const PROGRESS: &str = "progress.md";
+const REQ_DIR: &str = "requirements";
+
+// Same markers as claude-skill/stash/scripts/board.mjs.
+const NOW_START: &str = "<!-- stashhub:now:start -->";
+const NOW_END: &str = "<!-- stashhub:now:end -->";
+const BOARD_START: &str = "<!-- stashhub:board:start -->";
+const BOARD_END: &str = "<!-- stashhub:board:end -->";
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PmProject {
+    id: String,
+    name: String,
+    /// The project's code folder on this machine (`projects.local_path`), if any.
+    #[serde(default)]
+    code_path: Option<String>,
+}
+
+impl PmProject {
+    fn code(&self) -> Option<PathBuf> {
+        self.code_path.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PmBrief {
-    project_id: String,
-    project_name: String,
     objectives: String,
     success_criteria: String,
-    /// Absolute paths picked by the user, or paths already relative to the
-    /// project (`.stashhub/requirements/…`) from an earlier save.
+    /// Absolute paths picked by the user, or `requirements/…` (older:
+    /// `.stashhub/requirements/…`) from an earlier save.
     requirement_files: Vec<String>,
 }
 
@@ -45,63 +84,246 @@ pub struct PmEntry {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PmStatus {
-    path: String,
-    folder_exists: bool,
-    linked: bool,
+    /// The project's folder in the Stash.
+    stash_dir: String,
+    code_path: Option<String>,
+    code_folder_exists: bool,
+    /// The code folder has `.stashhub/project.json`.
+    code_linked: bool,
     hooks_installed: bool,
-    objectives: Option<String>,
+    brief: Option<String>,
+    /// `requirements/<name>`, relative to `stash_dir`.
     requirement_files: Vec<String>,
     memory_path: String,
     /// Newest first.
     memory: Vec<PmEntry>,
     memory_entry_count: usize,
-    /// Approved plan (`project.md`).
     plan: Option<String>,
-    /// Unapproved draft (`project.draft.md`).
     plan_draft: Option<String>,
+    /// Claude's "Where things stand" section of progress.md.
+    progress_now: Option<String>,
+    /// Files moved from an old `<code>/.stashhub/` on this call.
+    migrated: Vec<String>,
 }
 
-fn store_dir(root: &Path) -> PathBuf {
-    root.join(STORE)
+// ---------------------------------------------------------------- Stash root
+
+/// `$STASHHUB_STASH_ROOT`, else `root` in `~/.stashhub/stash.json`, else `~/Stash`.
+/// The stash CLI and the memory hook resolve it the same way.
+pub(crate) fn stash_root(home: &Path) -> PathBuf {
+    if let Some(v) = std::env::var_os("STASHHUB_STASH_ROOT").filter(|v| !v.is_empty()) {
+        return PathBuf::from(v);
+    }
+    read_json(&stash_config(home))
+        .and_then(|v| v.get("root").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from))
+        .unwrap_or_else(|| home.join("Stash"))
+}
+
+fn stash_config(home: &Path) -> PathBuf {
+    home.join(".stashhub").join("stash.json")
+}
+
+fn home_of(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    app.path().home_dir().map_err(|e| format!("cannot resolve home dir: {e}"))
+}
+
+fn root_of(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(stash_root(&home_of(app)?))
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+fn write_json(path: &Path, v: &Value) -> Result<(), String> {
+    fs::write(path, format!("{}\n", serde_json::to_string_pretty(v).unwrap())).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn meta_id(dir: &Path) -> Option<String> {
+    read_json(&dir.join(META))?.get("stashhubProjectId")?.as_str().map(String::from)
+}
+
+/// The project's folder in the Stash, found by the id in its project.json (so a
+/// renamed project keeps its folder).
+fn find_project_dir(root: &Path, id: &str) -> Option<PathBuf> {
+    fs::read_dir(root).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).find(|p| meta_id(p).as_deref() == Some(id))
+}
+
+fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.trim().chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() { "project".into() } else { out }
+}
+
+const MEMORY_HEADER: &str = "# Project memory\n\n\
+Shared by every Claude account that works on this project (written by agents, shown in StashHub).\n\
+Append-only: add new entries at the end and never edit or delete earlier ones.\n";
+
+/// Same text as `progressTemplate` in board.mjs.
+fn progress_template(name: &str) -> String {
+    [
+        format!("# Progress: {name}"),
+        String::new(),
+        "> Shared by every Claude account on this project. Claude keeps \"Where things stand\" current when it finishes a task;".into(),
+        "> StashHub rewrites the \"Board\" section from the task board, so don't edit that part by hand.".into(),
+        String::new(),
+        "## Where things stand".into(),
+        String::new(),
+        NOW_START.into(),
+        "_Nothing recorded yet. Claude updates this when it finishes a task._".into(),
+        NOW_END.into(),
+        String::new(),
+        BOARD_START.into(),
+        "## Board".into(),
+        String::new(),
+        "_Not synced yet._".into(),
+        BOARD_END.into(),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+/// Replace the text between the markers (kept); append the block if missing.
+fn set_section(text: &str, start: &str, end: &str, body: &str) -> String {
+    let block = format!("{start}\n{}\n{end}", body.trim());
+    match text.find(start).and_then(|i| text[i..].find(end).map(|j| (i, i + j))) {
+        Some((i, j)) => format!("{}{}{}", &text[..i], block, &text[j + end.len()..]),
+        None => format!("{}\n\n{block}\n", text.trim_end()),
+    }
+}
+
+fn get_section(text: &str, start: &str, end: &str) -> Option<String> {
+    let i = text.find(start)?;
+    let j = text[i..].find(end)? + i;
+    Some(text[i + start.len()..j].trim().to_string())
+}
+
+fn has_entries(path: &Path) -> bool {
+    fs::read_to_string(path).map(|t| t.starts_with("## ") || t.contains("\n## ")).unwrap_or(false)
+}
+
+fn move_file(src: &Path, dst: &Path) -> Result<(), String> {
+    if fs::rename(src, dst).is_err() {
+        fs::copy(src, dst).map_err(|e| format!("copy {}: {e}", src.display()))?;
+        fs::remove_file(src).map_err(|e| format!("remove {}: {e}", src.display()))?;
+    }
+    Ok(())
+}
+
+/// Move what an older StashHub kept in `<code>/.stashhub/` into the Stash
+/// folder. Never overwrites: a file already in the Stash wins, except an empty
+/// memory log (header only).
+fn migrate_legacy(code: &Path, dir: &Path) -> Result<Vec<String>, String> {
+    let legacy = code.join(LINK_DIR);
+    let mut moved = Vec::new();
+    for (from, to) in [("objectives.md", BRIEF), ("project.md", PLAN_FILE), ("project.draft.md", DRAFT_FILE), ("memory.md", MEMORY)] {
+        let src = legacy.join(from);
+        if !src.is_file() {
+            continue;
+        }
+        let dst = dir.join(to);
+        if dst.exists() && !(to == MEMORY && !has_entries(&dst)) {
+            continue;
+        }
+        if dst.exists() {
+            fs::remove_file(&dst).map_err(|e| format!("replace {}: {e}", dst.display()))?;
+        }
+        move_file(&src, &dst)?;
+        moved.push(format!("{from} → {to}"));
+    }
+    if let Ok(rd) = fs::read_dir(legacy.join("requirements")) {
+        for e in rd.flatten() {
+            let src = e.path();
+            let dst = dir.join(REQ_DIR).join(e.file_name());
+            if src.is_file() && !dst.exists() {
+                move_file(&src, &dst)?;
+                moved.push(format!("requirements/{}", e.file_name().to_string_lossy()));
+            }
+        }
+        let _ = fs::remove_dir(legacy.join("requirements")); // only succeeds when empty
+    }
+    Ok(moved)
+}
+
+/// Create (or find) the project's Stash folder with its files. Idempotent:
+/// existing files are never rewritten, except project.json when the name or
+/// code folder changed. Returns the folder and anything migrated.
+fn ensure_project_dir(root: &Path, p: &PmProject) -> Result<(PathBuf, Vec<String>), String> {
+    fs::create_dir_all(root).map_err(|e| format!("create {}: {e}", root.display()))?;
+    let dir = match find_project_dir(root, &p.id) {
+        Some(d) => d,
+        None => {
+            let base = slugify(&p.name);
+            let mut cand = root.join(&base);
+            let mut n = 2;
+            while cand.exists() {
+                cand = root.join(format!("{base}-{n}"));
+                n += 1;
+            }
+            cand
+        }
+    };
+    fs::create_dir_all(dir.join(REQ_DIR)).map_err(|e| format!("create {}: {e}", dir.display()))?;
+
+    let current = read_json(&dir.join(META));
+    let code = p.code().map(|c| c.to_string_lossy().into_owned());
+    let field = |k: &str| current.as_ref().and_then(|c| c.get(k)).and_then(Value::as_str).map(String::from);
+    let code_changed = code.is_some() && field("codeFolder") != code;
+    if current.is_none() || field("name").as_deref() != Some(p.name.trim()) || code_changed {
+        let mut meta = json!({
+            "stashhubProjectId": p.id,
+            "name": p.name.trim(),
+            "updatedAt": chrono::Utc::now().to_rfc3339(),
+        });
+        if let Some(c) = code.or_else(|| field("codeFolder")) {
+            meta["codeFolder"] = json!(c);
+        }
+        write_json(&dir.join(META), &meta)?;
+    }
+
+    let migrated = match p.code() {
+        Some(c) if c.join(LINK_DIR).is_dir() => migrate_legacy(&c, &dir)?,
+        _ => Vec::new(),
+    };
+    if !dir.join(MEMORY).exists() {
+        fs::write(dir.join(MEMORY), MEMORY_HEADER).map_err(|e| format!("write {MEMORY}: {e}"))?;
+    }
+    if !dir.join(PROGRESS).exists() {
+        fs::write(dir.join(PROGRESS), progress_template(p.name.trim())).map_err(|e| format!("write {PROGRESS}: {e}"))?;
+    }
+    Ok((dir, migrated))
 }
 
 fn rel(p: &str) -> String {
     p.replace('\\', "/")
 }
 
-fn project_dir(path: &str) -> Result<PathBuf, String> {
-    let p = PathBuf::from(path.trim());
-    if path.trim().is_empty() {
-        return Err("no project folder set".into());
-    }
-    if !p.is_dir() {
-        return Err(format!("folder not found: {}", p.display()));
-    }
-    Ok(p)
-}
-
-/// Copy one requirement file into `.stashhub/requirements/`, returning its
-/// project-relative path. Files already inside the store are kept as-is.
-fn copy_requirement(root: &Path, src: &str) -> Result<String, String> {
-    let req_dir = store_dir(root).join("requirements");
+/// Copy one requirement file into `requirements/`, returning `requirements/<name>`.
+/// Files already there (also the older `.stashhub/requirements/…` form) are kept.
+fn copy_requirement(dir: &Path, src: &str) -> Result<String, String> {
     let normalized = rel(src);
-    if normalized.starts_with(".stashhub/requirements/") {
-        return if root.join(&normalized).is_file() {
-            Ok(normalized)
-        } else {
-            Err(format!("requirement file missing: {normalized}"))
-        };
+    let stored = normalized
+        .strip_prefix(".stashhub/")
+        .unwrap_or(&normalized)
+        .strip_prefix("requirements/")
+        .map(|n| format!("{REQ_DIR}/{n}"));
+    if let Some(stored) = stored {
+        return if dir.join(&stored).is_file() { Ok(stored) } else { Err(format!("requirement file missing: {stored}")) };
     }
 
     let src_path = PathBuf::from(src);
     if !src_path.is_file() {
         return Err(format!("requirement file not found: {src}"));
     }
-    let name = src_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| format!("bad file name: {src}"))?
-        .to_string();
+    let name = src_path.file_name().and_then(|s| s.to_str()).ok_or_else(|| format!("bad file name: {src}"))?.to_string();
     let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("file").to_string();
     let ext = src_path.extension().and_then(|s| s.to_str()).map(|e| format!(".{e}")).unwrap_or_default();
 
@@ -109,7 +331,7 @@ fn copy_requirement(root: &Path, src: &str) -> Result<String, String> {
     let mut dest_name = name.clone();
     let mut n = 1;
     loop {
-        let dest = req_dir.join(&dest_name);
+        let dest = dir.join(REQ_DIR).join(&dest_name);
         match fs::read(&dest) {
             // Same file saved before: reuse it.
             Ok(existing) if existing == src_bytes => break,
@@ -124,30 +346,32 @@ fn copy_requirement(root: &Path, src: &str) -> Result<String, String> {
             }
         }
     }
-    Ok(format!(".stashhub/requirements/{dest_name}"))
+    Ok(format!("{REQ_DIR}/{dest_name}"))
 }
 
-fn render_brief(brief: &PmBrief, files: &[String]) -> String {
+fn render_brief(name: &str, brief: &PmBrief, files: &[String]) -> String {
     let section = |s: &str| {
         let t = s.trim();
         if t.is_empty() { "_Not set._".to_string() } else { t.to_string() }
     };
     let mut out = format!(
         "# Project brief: {}\n\n> Managed by StashHub. Edit it there; changes made here are overwritten.\n\n## Objectives\n\n{}\n\n## What success looks like\n\n{}\n\n## Requirement files\n\n",
-        brief.project_name.trim(),
+        name.trim(),
         section(&brief.objectives),
         section(&brief.success_criteria),
     );
     if files.is_empty() {
         out.push_str("_None attached._\n");
     } else {
-        out.push_str("Read the ones relevant to your task before you start:\n\n");
+        out.push_str("In this folder. Read the ones relevant to your task, when you need them:\n\n");
         for f in files {
             out.push_str(&format!("- `{f}`\n"));
         }
     }
     out
 }
+
+// ---------------------------------------------------------------- code folder link + hooks
 
 fn hook_command(event: &str) -> String {
     format!("node \"$CLAUDE_PROJECT_DIR/{HOOK_MARKER}\" {event}")
@@ -161,9 +385,7 @@ fn has_our_hook(hooks: &Map<String, Value>, event: &str) -> bool {
         .map(|groups| {
             groups.iter().any(|g| {
                 g.get("hooks").and_then(Value::as_array).is_some_and(|hs| {
-                    hs.iter().any(|h| {
-                        h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(HOOK_MARKER))
-                    })
+                    hs.iter().any(|h| h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(HOOK_MARKER)))
                 })
             })
         })
@@ -178,9 +400,9 @@ fn read_settings(root: &Path) -> Result<Option<Value>, String> {
     let path = settings_path(root);
     match fs::read_to_string(&path) {
         Ok(raw) if raw.trim().is_empty() => Ok(Some(json!({}))),
-        Ok(raw) => serde_json::from_str(&raw).map(Some).map_err(|e| {
-            format!("{} is not valid JSON ({e}); fix it, then save the brief again", path.display())
-        }),
+        Ok(raw) => serde_json::from_str(&raw)
+            .map(Some)
+            .map_err(|e| format!("{} is not valid JSON ({e}); fix it, then save the brief again", path.display())),
         Err(_) => Ok(None),
     }
 }
@@ -196,9 +418,7 @@ fn install_hooks(root: &Path) -> Result<(), String> {
     let path = settings_path(root);
     let existing = read_settings(root)?;
     let mut settings = existing.clone().unwrap_or_else(|| json!({}));
-    let obj = settings
-        .as_object_mut()
-        .ok_or_else(|| format!("{} must contain a JSON object", path.display()))?;
+    let obj = settings.as_object_mut().ok_or_else(|| format!("{} must contain a JSON object", path.display()))?;
     let hooks = obj
         .entry("hooks")
         .or_insert_with(|| json!({}))
@@ -211,9 +431,7 @@ fn install_hooks(root: &Path) -> Result<(), String> {
             continue;
         }
         let groups = hooks.entry(event).or_insert_with(|| json!([]));
-        let arr = groups
-            .as_array_mut()
-            .ok_or_else(|| format!("\"hooks.{event}\" in {} must be an array", path.display()))?;
+        let arr = groups.as_array_mut().ok_or_else(|| format!("\"hooks.{event}\" in {} must be an array", path.display()))?;
         arr.push(json!({ "hooks": [{ "type": "command", "command": hook_command(arg), "timeout": 30 }] }));
         changed = true;
     }
@@ -232,9 +450,44 @@ fn install_hooks(root: &Path) -> Result<(), String> {
     fs::write(&path, format!("{text}\n")).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
-const MEMORY_HEADER: &str = "# Project memory\n\n\
-Shared by every Claude account that works on this project (written by agents, shown in StashHub).\n\
-Append-only: add new entries at the end and never edit or delete earlier ones.\n";
+/// Keep an already-linked code folder current: its link points at `dir` and its
+/// hook script is this version (an old one looks for the old file layout).
+fn refresh_link(code: &Path, p: &PmProject, dir: &Path) -> Result<(), String> {
+    let store = code.join(LINK_DIR);
+    let link = store.join(META);
+    let current = read_json(&link);
+    let stash = dir.to_string_lossy().into_owned();
+    if current.as_ref().and_then(|c| c.get("stashFolder")).and_then(Value::as_str) != Some(stash.as_str())
+        || current.as_ref().and_then(|c| c.get("stashhubProjectId")).and_then(Value::as_str) != Some(p.id.as_str())
+    {
+        write_json(
+            &link,
+            &json!({
+                "stashhubProjectId": p.id,
+                "name": p.name.trim(),
+                "stashFolder": stash,
+                "updatedAt": chrono::Utc::now().to_rfc3339(),
+            }),
+        )?;
+    }
+    let hook = store.join("hooks").join("memory-hook.mjs");
+    if fs::read_to_string(&hook).ok().as_deref() != Some(HOOK_SCRIPT) {
+        fs::create_dir_all(store.join("hooks")).map_err(|e| format!("create {LINK_DIR}/hooks: {e}"))?;
+        fs::write(&hook, HOOK_SCRIPT).map_err(|e| format!("write {HOOK_MARKER}: {e}"))?;
+    }
+    Ok(())
+}
+
+fn link_code_folder(code: &Path, p: &PmProject, dir: &Path) -> Result<(), String> {
+    if !code.is_dir() {
+        return Err(format!("code folder not found: {}", code.display()));
+    }
+    fs::create_dir_all(code.join(LINK_DIR)).map_err(|e| format!("create {LINK_DIR}: {e}"))?;
+    refresh_link(code, p, dir)?;
+    install_hooks(code)
+}
+
+// ---------------------------------------------------------------- status
 
 fn parse_memory(text: &str) -> Vec<PmEntry> {
     let mut entries: Vec<PmEntry> = Vec::new();
@@ -252,12 +505,12 @@ fn parse_memory(text: &str) -> Vec<PmEntry> {
     entries
 }
 
-fn list_requirements(root: &Path) -> Vec<String> {
-    let mut out: Vec<String> = fs::read_dir(store_dir(root).join("requirements"))
+fn list_requirements(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = fs::read_dir(dir.join(REQ_DIR))
         .map(|rd| {
             rd.flatten()
                 .filter(|e| e.path().is_file())
-                .filter_map(|e| e.file_name().to_str().map(|n| format!(".stashhub/requirements/{n}")))
+                .filter_map(|e| e.file_name().to_str().map(|n| format!("{REQ_DIR}/{n}")))
                 .collect()
         })
         .unwrap_or_default();
@@ -265,94 +518,212 @@ fn list_requirements(root: &Path) -> Vec<String> {
     out
 }
 
-fn status_of(path: &str) -> PmStatus {
-    let root = PathBuf::from(path.trim());
-    let store = store_dir(&root);
-    let memory_path = store.join("memory.md");
+fn status_of(dir: &Path, p: &PmProject, migrated: Vec<String>) -> PmStatus {
+    let memory_path = dir.join(MEMORY);
     let mut memory = parse_memory(&fs::read_to_string(&memory_path).unwrap_or_default());
     let memory_entry_count = memory.len();
     memory.reverse();
     memory.truncate(50);
+    let code = p.code();
+    let progress_now = fs::read_to_string(dir.join(PROGRESS))
+        .ok()
+        .and_then(|t| get_section(&t, NOW_START, NOW_END))
+        .filter(|s| !s.is_empty() && !s.starts_with("_Nothing recorded yet"));
     PmStatus {
-        path: path.to_string(),
-        folder_exists: root.is_dir(),
-        linked: store.join("project.json").is_file(),
-        hooks_installed: hooks_installed(&root),
-        objectives: fs::read_to_string(store.join("objectives.md")).ok(),
-        requirement_files: list_requirements(&root),
+        stash_dir: dir.to_string_lossy().into_owned(),
+        code_path: code.as_ref().map(|c| c.to_string_lossy().into_owned()),
+        code_folder_exists: code.as_ref().is_some_and(|c| c.is_dir()),
+        code_linked: code.as_ref().is_some_and(|c| c.join(LINK_DIR).join(META).is_file()),
+        hooks_installed: code.as_ref().is_some_and(|c| hooks_installed(c)),
+        brief: fs::read_to_string(dir.join(BRIEF)).ok(),
+        requirement_files: list_requirements(dir),
         memory_path: memory_path.to_string_lossy().into_owned(),
         memory,
         memory_entry_count,
-        plan: fs::read_to_string(store.join(PLAN_FILE)).ok(),
-        plan_draft: fs::read_to_string(store.join(DRAFT_FILE)).ok(),
+        plan: fs::read_to_string(dir.join(PLAN_FILE)).ok(),
+        plan_draft: fs::read_to_string(dir.join(DRAFT_FILE)).ok(),
+        progress_now,
+        migrated,
     }
 }
 
-#[tauri::command]
-pub fn pm_status(path: String) -> PmStatus {
-    status_of(&path)
+fn status_in(root: &Path, p: &PmProject) -> Result<PmStatus, String> {
+    let (dir, migrated) = ensure_project_dir(root, p)?;
+    if let Some(code) = p.code().filter(|c| c.join(LINK_DIR).join(META).is_file()) {
+        refresh_link(&code, p, &dir)?;
+    }
+    Ok(status_of(&dir, p, migrated))
 }
 
-/// Write the brief into the project folder and wire up the Claude Code hooks.
-/// Safe to call repeatedly: memory is never touched once it exists, the hook
-/// script is refreshed, and hooks are only added if missing.
-#[tauri::command]
-pub fn pm_setup(path: String, brief: PmBrief) -> Result<PmStatus, String> {
-    let root = project_dir(&path)?;
-    let store = store_dir(&root);
-    for sub in ["hooks", "requirements"] {
-        fs::create_dir_all(store.join(sub)).map_err(|e| format!("create {STORE}/{sub}: {e}"))?;
-    }
-
+fn setup_in(root: &Path, p: &PmProject, brief: &PmBrief) -> Result<PmStatus, String> {
+    let (dir, migrated) = ensure_project_dir(root, p)?;
     let mut files = Vec::new();
     for f in &brief.requirement_files {
-        let r = copy_requirement(&root, f)?;
+        let r = copy_requirement(&dir, f)?;
         if !files.contains(&r) {
             files.push(r);
         }
     }
-
-    let write = |name: &str, text: &str| {
-        fs::write(store.join(name), text).map_err(|e| format!("write {STORE}/{name}: {e}"))
-    };
-    write("objectives.md", &render_brief(&brief, &files))?;
-    let link = json!({
-        "stashhubProjectId": brief.project_id,
-        "name": brief.project_name,
-        "updatedAt": chrono::Utc::now().to_rfc3339(),
-    });
-    write("project.json", &format!("{}\n", serde_json::to_string_pretty(&link).unwrap()))?;
-    write("hooks/memory-hook.mjs", HOOK_SCRIPT)?;
-    if !store.join("memory.md").exists() {
-        write("memory.md", MEMORY_HEADER)?;
+    fs::write(dir.join(BRIEF), render_brief(&p.name, brief, &files)).map_err(|e| format!("write {BRIEF}: {e}"))?;
+    if let Some(code) = p.code() {
+        link_code_folder(&code, p, &dir)?;
     }
-
-    install_hooks(&root)?;
-
-    let mut status = status_of(&path);
+    let mut status = status_of(&dir, p, migrated);
     // Report only what this brief references, in the user's order.
     status.requirement_files = files;
     Ok(status)
 }
 
+/// Create the project's Stash folder if needed (moving an old `.stashhub/` in),
+/// then report what's in it.
+#[tauri::command]
+pub fn pm_status(app: tauri::AppHandle, project: PmProject) -> Result<PmStatus, String> {
+    status_in(&root_of(&app)?, &project)
+}
+
+/// Write the brief and requirement files into the Stash folder and, when the
+/// project has a code folder, link it and wire up the Claude Code hooks there.
+/// Safe to call repeatedly: memory and progress are never rewritten.
+#[tauri::command]
+pub fn pm_setup(app: tauri::AppHandle, project: PmProject, brief: PmBrief) -> Result<PmStatus, String> {
+    setup_in(&root_of(&app)?, &project, &brief)
+}
+
+/// Rewrite the board section of progress.md. Ok(true) when the file changed.
+#[tauri::command]
+pub fn pm_write_board(app: tauri::AppHandle, project: PmProject, board: String) -> Result<bool, String> {
+    write_board_in(&root_of(&app)?, &project, &board)
+}
+
+fn write_board_in(root: &Path, p: &PmProject, board: &str) -> Result<bool, String> {
+    let (dir, _) = ensure_project_dir(root, p)?;
+    let path = dir.join(PROGRESS);
+    let text = fs::read_to_string(&path).unwrap_or_else(|_| progress_template(p.name.trim()));
+    let next = set_section(&text, BOARD_START, BOARD_END, board);
+    if next == text {
+        return Ok(false);
+    }
+    fs::write(&path, next).map_err(|e| format!("write {PROGRESS}: {e}"))?;
+    Ok(true)
+}
+
+// ---------------------------------------------------------------- Stash folder setting
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StashRootInfo {
+    path: String,
+    is_default: bool,
+    project_count: usize,
+}
+
+fn root_info(home: &Path) -> StashRootInfo {
+    let root = stash_root(home);
+    let project_count = fs::read_dir(&root)
+        .map(|rd| rd.flatten().filter(|e| e.path().join(META).is_file()).count())
+        .unwrap_or(0);
+    StashRootInfo { is_default: root == home.join("Stash"), path: root.to_string_lossy().into_owned(), project_count }
+}
+
+#[tauri::command]
+pub fn stash_root_info(app: tauri::AppHandle) -> Result<StashRootInfo, String> {
+    Ok(root_info(&home_of(&app)?))
+}
+
+fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for e in fs::read_dir(src)?.flatten() {
+        let to = dst.join(e.file_name());
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &to)?;
+        } else {
+            fs::copy(e.path(), to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Move every project folder from `from` into `to`. Refuses before moving
+/// anything if a folder of the same name is already there.
+fn move_projects(from: &Path, to: &Path) -> Result<usize, String> {
+    let dirs: Vec<PathBuf> = fs::read_dir(from)
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.join(META).is_file()).collect())
+        .unwrap_or_default();
+    if let Some(clash) = dirs.iter().find(|d| to.join(d.file_name().unwrap()).exists()) {
+        return Err(format!(
+            "{} already has a folder named \"{}\". Choose another folder, or move it away first.",
+            to.display(),
+            clash.file_name().unwrap().to_string_lossy()
+        ));
+    }
+    fs::create_dir_all(to).map_err(|e| format!("create {}: {e}", to.display()))?;
+    for d in &dirs {
+        let dest = to.join(d.file_name().unwrap());
+        if fs::rename(d, &dest).is_err() {
+            // Another drive: copy, then remove the original.
+            copy_dir(d, &dest).map_err(|e| format!("copy {}: {e}", d.display()))?;
+            fs::remove_dir_all(d).map_err(|e| format!("remove {}: {e}", d.display()))?;
+        }
+    }
+    let _ = fs::remove_dir(from); // only when nothing else is left in it
+    Ok(dirs.len())
+}
+
+/// Use another Stash folder (e.g. one synced by OneDrive or git), moving the
+/// project folders there. Code folders linked earlier are re-pointed the next
+/// time their project is opened in StashHub or by the stash CLI.
+#[tauri::command]
+pub fn stash_root_set(app: tauri::AppHandle, path: String) -> Result<StashRootInfo, String> {
+    let home = home_of(&app)?;
+    if std::env::var_os("STASHHUB_STASH_ROOT").is_some_and(|v| !v.is_empty()) {
+        return Err("STASHHUB_STASH_ROOT is set in the environment; change it there.".into());
+    }
+    let to = PathBuf::from(path.trim());
+    if path.trim().is_empty() || !to.is_absolute() {
+        return Err("Choose a folder.".into());
+    }
+    let from = stash_root(&home);
+    if to != from {
+        move_projects(&from, &to)?;
+        fs::create_dir_all(home.join(".stashhub")).map_err(|e| e.to_string())?;
+        write_json(&stash_config(&home), &json!({ "root": to.to_string_lossy() }))?;
+    }
+    Ok(root_info(&home))
+}
+
+/// Open a folder in the system file manager.
+#[tauri::command]
+pub fn pm_reveal(path: String) -> Result<(), String> {
+    let p = PathBuf::from(path.trim());
+    if !p.is_dir() {
+        return Err(format!("folder not found: {}", p.display()));
+    }
+    let opener = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    std::process::Command::new(opener).arg(&p).spawn().map(|_| ()).map_err(|e| format!("could not open the folder: {e}"))
+}
+
 // ---------------------------------------------------------------- project plan
 //
-// Claude Code drafts the plan headless (`claude -p`) inside the project folder,
-// limited to read-only tools, so it can open the brief and the requirement files
-// (PDFs included) with the user's normal Claude CLI account. The user edits the
-// draft in StashHub; approving it writes `project.md`, which the session hook
-// then gives every Claude session.
+// Claude Code drafts the plan headless (`claude -p`), limited to read-only
+// tools, so it can open the brief and the requirement files (PDFs included)
+// with the user's normal Claude CLI account. It runs in the code folder when
+// there is one (with the Stash folder added), else in the Stash folder. The
+// user edits the draft in StashHub; approving it writes `plan.md`, which the
+// session hook then gives every Claude session.
 
-const PLAN_FILE: &str = "project.md";
-const DRAFT_FILE: &str = "project.draft.md";
 const DRAFT_TIMEOUT_SECS: u64 = 15 * 60;
 
-fn plan_prompt(name: &str, current: Option<&str>, feedback: Option<&str>) -> String {
+fn plan_prompt(name: &str, dir: &Path, has_code: bool, current: Option<&str>, feedback: Option<&str>) -> String {
+    let d = dir.to_string_lossy().replace('\\', "/");
+    let code = if has_code {
+        "The current folder holds the project's code: skim the README and top-level layout so the plan fits what exists.\n\n"
+    } else {
+        ""
+    };
     let mut p = format!(
         "You are drafting the project plan for the StashHub project \"{name}\".\n\n\
-Read .stashhub/objectives.md (the project brief) and every file in .stashhub/requirements/ \
-(the Read tool opens PDFs and images too). If the folder already contains code, skim the README \
-and top-level layout so the plan fits what exists.\n\n\
+Read {d}/{BRIEF} (the project brief) and every file in {d}/{REQ_DIR}/ \
+(the Read tool opens PDFs and images too). {code}\
 Write the plan in Markdown with exactly these sections:\n\
 # Project plan: {name}\n\
 ## Summary: 2-4 sentences on what is being built and for whom.\n\
@@ -399,7 +770,7 @@ pub(crate) fn claude_command(home: Option<PathBuf>) -> Vec<PathBuf> {
     candidates
 }
 
-async fn run_claude(root: &Path, prompt: String, home: Option<PathBuf>) -> Result<String, String> {
+async fn run_claude(cwd: &Path, add_dir: Option<&Path>, prompt: String, home: Option<PathBuf>) -> Result<String, String> {
     use tokio::io::AsyncWriteExt;
 
     let mut last_err = String::from("claude not found");
@@ -412,12 +783,15 @@ async fn run_claude(root: &Path, prompt: String, home: Option<PathBuf>) -> Resul
             "--allowedTools", "Read", "Glob", "Grep",
             "--permission-mode", "dontAsk",
             "--no-session-persistence",
-        ])
-        .current_dir(root)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
+        ]);
+        if let Some(d) = add_dir {
+            cmd.arg("--add-dir").arg(d);
+        }
+        cmd.current_dir(cwd)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
         // If StashHub was itself started from a Claude session, don't let the
         // child think it's nested inside that session.
         for var in ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION"] {
@@ -452,10 +826,7 @@ async fn run_claude(root: &Path, prompt: String, home: Option<PathBuf>) -> Resul
                 .map(strip_fence)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "Claude returned an empty plan".to_string()),
-            Some(v) => Err(format!(
-                "Claude Code reported an error: {}",
-                v.get("result").and_then(Value::as_str).unwrap_or("unknown")
-            )),
+            Some(v) => Err(format!("Claude Code reported an error: {}", v.get("result").and_then(Value::as_str).unwrap_or("unknown"))),
             None => {
                 let err = String::from_utf8_lossy(&out.stderr);
                 Err(format!(
@@ -473,43 +844,48 @@ async fn run_claude(root: &Path, prompt: String, home: Option<PathBuf>) -> Resul
 #[tauri::command]
 pub async fn pm_draft_plan(
     app: tauri::AppHandle,
-    path: String,
-    project_name: String,
+    project: PmProject,
     current: Option<String>,
     feedback: Option<String>,
 ) -> Result<String, String> {
-    use tauri::Manager;
-    let root = project_dir(&path)?;
-    if !store_dir(&root).join("objectives.md").is_file() {
-        return Err("Save the project brief first (it writes .stashhub/objectives.md for Claude to read).".into());
+    let (dir, _) = ensure_project_dir(&root_of(&app)?, &project)?;
+    if !dir.join(BRIEF).is_file() {
+        return Err("Save the project brief first (Claude reads it to draft the plan).".into());
     }
+    let code = project.code().filter(|c| c.is_dir());
     let feedback = feedback.filter(|f| !f.trim().is_empty());
-    let prompt = plan_prompt(&project_name, current.as_deref(), feedback.as_deref());
-    let plan = run_claude(&root, prompt, app.path().home_dir().ok()).await?;
-    fs::write(store_dir(&root).join(DRAFT_FILE), &plan).map_err(|e| format!("save draft: {e}"))?;
+    let prompt = plan_prompt(&project.name, &dir, code.is_some(), current.as_deref(), feedback.as_deref());
+    let cwd = code.clone().unwrap_or_else(|| dir.clone());
+    let add = code.as_ref().map(|_| dir.as_path());
+    let plan = run_claude(&cwd, add, prompt, home_of(&app).ok()).await?;
+    fs::write(dir.join(DRAFT_FILE), &plan).map_err(|e| format!("save draft: {e}"))?;
     Ok(plan)
 }
 
-#[tauri::command]
-pub fn pm_save_plan_draft(path: String, text: String) -> Result<(), String> {
-    let root = project_dir(&path)?;
-    fs::create_dir_all(store_dir(&root)).map_err(|e| e.to_string())?;
-    fs::write(store_dir(&root).join(DRAFT_FILE), text).map_err(|e| format!("save draft: {e}"))
+fn save_draft_in(root: &Path, p: &PmProject, text: &str) -> Result<(), String> {
+    let (dir, _) = ensure_project_dir(root, p)?;
+    fs::write(dir.join(DRAFT_FILE), text).map_err(|e| format!("save draft: {e}"))
 }
 
-/// Approve: the edited text becomes `project.md` and the draft is removed.
-#[tauri::command]
-pub fn pm_approve_plan(path: String, text: String) -> Result<PmStatus, String> {
-    let root = project_dir(&path)?;
-    let store = store_dir(&root);
+fn approve_in(root: &Path, p: &PmProject, text: &str) -> Result<PmStatus, String> {
     if text.trim().is_empty() {
         return Err("The plan is empty.".into());
     }
-    fs::create_dir_all(&store).map_err(|e| e.to_string())?;
-    let body = format!("{}\n", text.trim_end());
-    fs::write(store.join(PLAN_FILE), body).map_err(|e| format!("write {STORE}/{PLAN_FILE}: {e}"))?;
-    let _ = fs::remove_file(store.join(DRAFT_FILE));
-    Ok(status_of(&path))
+    let (dir, _) = ensure_project_dir(root, p)?;
+    fs::write(dir.join(PLAN_FILE), format!("{}\n", text.trim_end())).map_err(|e| format!("write {PLAN_FILE}: {e}"))?;
+    let _ = fs::remove_file(dir.join(DRAFT_FILE));
+    Ok(status_of(&dir, p, Vec::new()))
+}
+
+#[tauri::command]
+pub fn pm_save_plan_draft(app: tauri::AppHandle, project: PmProject, text: String) -> Result<(), String> {
+    save_draft_in(&root_of(&app)?, &project, &text)
+}
+
+/// Approve: the edited text becomes `plan.md` and the draft is removed.
+#[tauri::command]
+pub fn pm_approve_plan(app: tauri::AppHandle, project: PmProject, text: String) -> Result<PmStatus, String> {
+    approve_in(&root_of(&app)?, &project, &text)
 }
 
 #[cfg(test)]
@@ -523,46 +899,72 @@ mod tests {
         d
     }
 
+    fn project(code: Option<&Path>) -> PmProject {
+        PmProject { id: "p1".into(), name: "Demo App".into(), code_path: code.map(|c| c.to_string_lossy().into_owned()) }
+    }
+
     fn brief(files: Vec<String>) -> PmBrief {
-        PmBrief {
-            project_id: "p1".into(),
-            project_name: "Demo".into(),
-            objectives: "Ship it".into(),
-            success_criteria: "".into(),
-            requirement_files: files,
-        }
+        PmBrief { objectives: "Ship it".into(), success_criteria: "".into(), requirement_files: files }
     }
 
     #[test]
-    fn setup_merges_existing_settings_and_is_idempotent() {
-        let root = tmp("merge");
-        fs::create_dir_all(root.join(".claude")).unwrap();
+    fn creates_the_stash_folder_without_a_code_folder() {
+        let root = tmp("create");
+        let s = status_in(&root, &project(None)).unwrap();
+        let dir = root.join("demo-app");
+        assert_eq!(PathBuf::from(&s.stash_dir), dir);
+        for f in [META, MEMORY, PROGRESS] {
+            assert!(dir.join(f).is_file(), "{f} created");
+        }
+        assert!(dir.join(REQ_DIR).is_dir());
+        assert!(!s.code_linked && !s.hooks_installed && s.brief.is_none());
+        let progress = fs::read_to_string(dir.join(PROGRESS)).unwrap();
+        assert!(progress.contains(NOW_START) && progress.contains(BOARD_END));
+
+        // Found again by id after a rename; a second project with the same name gets its own folder.
+        let mut renamed = project(None);
+        renamed.name = "Renamed".into();
+        assert_eq!(PathBuf::from(status_in(&root, &renamed).unwrap().stash_dir), dir);
+        assert_eq!(meta_id(&dir).as_deref(), Some("p1"));
+        let other = PmProject { id: "p2".into(), name: "Demo App".into(), code_path: None };
+        assert_eq!(PathBuf::from(status_in(&root, &other).unwrap().stash_dir), root.join("demo-app-2"));
+    }
+
+    #[test]
+    fn setup_links_code_folder_and_merges_settings() {
+        let root = tmp("merge-root");
+        let code = tmp("merge-code");
+        fs::create_dir_all(code.join(".claude")).unwrap();
         fs::write(
-            root.join(".claude/settings.json"),
+            code.join(".claude/settings.json"),
             r#"{"permissions":{"allow":["Bash(ls)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}"#,
         )
         .unwrap();
-        let p = root.to_string_lossy().into_owned();
+        let p = project(Some(&code));
+        setup_in(&root, &p, &brief(vec![])).unwrap();
+        let s = setup_in(&root, &p, &brief(vec![])).unwrap();
 
-        pm_setup(p.clone(), brief(vec![])).unwrap();
-        pm_setup(p.clone(), brief(vec![])).unwrap();
-
-        let v: Value = serde_json::from_str(&fs::read_to_string(root.join(".claude/settings.json")).unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(code.join(".claude/settings.json")).unwrap()).unwrap();
         assert_eq!(v["permissions"]["allow"][0], "Bash(ls)");
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2, "kept user hook, added ours once");
         assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
-        assert!(root.join(".claude/settings.json.stashhub-backup").exists());
-        assert!(pm_status(p).hooks_installed);
+        assert!(code.join(".claude/settings.json.stashhub-backup").exists());
+        assert!(s.code_linked && s.hooks_installed);
+        let link = read_json(&code.join(".stashhub/project.json")).unwrap();
+        assert_eq!(link["stashFolder"], s.stash_dir.as_str());
+        assert!(!code.join(".stashhub/memory.md").exists(), "knowledge lives in the Stash, not the repo");
+        assert!(s.brief.unwrap().contains("Ship it"));
     }
 
     #[test]
     fn setup_refuses_invalid_settings_json() {
-        let root = tmp("invalid");
-        fs::create_dir_all(root.join(".claude")).unwrap();
-        fs::write(root.join(".claude/settings.json"), "{ not json").unwrap();
-        let err = pm_setup(root.to_string_lossy().into_owned(), brief(vec![])).err().unwrap();
+        let root = tmp("invalid-root");
+        let code = tmp("invalid-code");
+        fs::create_dir_all(code.join(".claude")).unwrap();
+        fs::write(code.join(".claude/settings.json"), "{ not json").unwrap();
+        let err = setup_in(&root, &project(Some(&code)), &brief(vec![])).err().unwrap();
         assert!(err.contains("not valid JSON"));
-        assert_eq!(fs::read_to_string(root.join(".claude/settings.json")).unwrap(), "{ not json");
+        assert_eq!(fs::read_to_string(code.join(".claude/settings.json")).unwrap(), "{ not json");
     }
 
     #[test]
@@ -572,32 +974,95 @@ mod tests {
         fs::write(src_dir.join("spec.md"), "v1").unwrap();
         let other = tmp("req-src2");
         fs::write(other.join("spec.md"), "v2").unwrap();
-        let p = root.to_string_lossy().into_owned();
         let a = src_dir.join("spec.md").to_string_lossy().into_owned();
         let b = other.join("spec.md").to_string_lossy().into_owned();
+        let p = project(None);
 
-        let s = pm_setup(p.clone(), brief(vec![a.clone(), b])).unwrap();
-        assert_eq!(s.requirement_files, vec![".stashhub/requirements/spec.md", ".stashhub/requirements/spec-1.md"]);
-        // Re-saving with the stored relative path and the same source again adds nothing new.
-        let s = pm_setup(p, brief(vec![".stashhub/requirements/spec.md".into(), a])).unwrap();
-        assert_eq!(s.requirement_files, vec![".stashhub/requirements/spec.md"]);
-        assert!(fs::read_to_string(root.join(".stashhub/objectives.md")).unwrap().contains("Ship it"));
+        let s = setup_in(&root, &p, &brief(vec![a.clone(), b])).unwrap();
+        assert_eq!(s.requirement_files, vec!["requirements/spec.md", "requirements/spec-1.md"]);
+        // Re-saving with stored paths (new and old form) and the same source again adds nothing new.
+        let s = setup_in(&root, &p, &brief(vec![".stashhub/requirements/spec.md".into(), "requirements/spec-1.md".into(), a])).unwrap();
+        assert_eq!(s.requirement_files, vec!["requirements/spec.md", "requirements/spec-1.md"]);
+        assert!(s.brief.unwrap().contains("- `requirements/spec.md`"));
+    }
+
+    #[test]
+    fn migrates_an_old_stashhub_folder() {
+        let root = tmp("mig-root");
+        let code = tmp("mig-code");
+        let old = code.join(".stashhub");
+        fs::create_dir_all(old.join("requirements")).unwrap();
+        fs::create_dir_all(old.join("hooks")).unwrap();
+        fs::write(old.join("objectives.md"), "# Project brief: Demo").unwrap();
+        fs::write(old.join("project.md"), "# Project plan: Demo").unwrap();
+        fs::write(old.join("memory.md"), "# Project memory\n\n## 2026-12-01 10:00 | first\n- done: a\n").unwrap();
+        fs::write(old.join("requirements/spec.md"), "spec").unwrap();
+        fs::write(old.join("project.json"), r#"{"stashhubProjectId":"p1","name":"Demo App"}"#).unwrap();
+        fs::write(old.join("hooks/memory-hook.mjs"), "// old hook").unwrap();
+        let p = project(Some(&code));
+
+        // The Stash folder already existed with an empty memory log: the old log wins.
+        status_in(&root, &project(None)).unwrap();
+        let s = status_in(&root, &p).unwrap();
+        assert_eq!(s.migrated.len(), 4, "{:?}", s.migrated);
+        assert_eq!(s.memory_entry_count, 1);
+        assert_eq!(s.plan.as_deref(), Some("# Project plan: Demo"));
+        assert_eq!(s.requirement_files, vec!["requirements/spec.md"]);
+        for gone in ["objectives.md", "project.md", "memory.md", "requirements"] {
+            assert!(!old.join(gone).exists(), "{gone} moved out");
+        }
+        // The repo keeps only its link (now pointing at the Stash) and a current hook.
+        assert_eq!(read_json(&old.join("project.json")).unwrap()["stashFolder"], s.stash_dir.as_str());
+        assert_eq!(fs::read_to_string(old.join("hooks/memory-hook.mjs")).unwrap(), HOOK_SCRIPT);
+        assert!(status_in(&root, &p).unwrap().migrated.is_empty(), "idempotent");
+    }
+
+    #[test]
+    fn board_and_now_sections() {
+        let root = tmp("board");
+        let p = project(None);
+        assert!(write_board_in(&root, &p, "## Board\n\n- a").unwrap());
+        assert!(!write_board_in(&root, &p, "## Board\n\n- a").unwrap(), "unchanged board is not rewritten");
+        let dir = root.join("demo-app");
+        let text = fs::read_to_string(dir.join(PROGRESS)).unwrap();
+        assert_eq!(get_section(&text, BOARD_START, BOARD_END).as_deref(), Some("## Board\n\n- a"));
+        assert!(status_in(&root, &p).unwrap().progress_now.is_none(), "placeholder is not reported");
+
+        fs::write(dir.join(PROGRESS), set_section(&text, NOW_START, NOW_END, "Phase 2 in progress")).unwrap();
+        assert_eq!(status_in(&root, &p).unwrap().progress_now.as_deref(), Some("Phase 2 in progress"));
+        assert_eq!(set_section("# x", "<a>", "</a>", "b"), "# x\n\n<a>\nb\n</a>\n");
     }
 
     #[test]
     fn plan_draft_then_approve() {
         let root = tmp("plan");
-        let p = root.to_string_lossy().into_owned();
-        pm_setup(p.clone(), brief(vec![])).unwrap();
-        pm_save_plan_draft(p.clone(), "# Project plan: Demo\n\n## Phases\n".into()).unwrap();
-        let s = pm_status(p.clone());
+        let p = project(None);
+        setup_in(&root, &p, &brief(vec![])).unwrap();
+        save_draft_in(&root, &p, "# Project plan: Demo\n\n## Phases\n").unwrap();
+        let s = status_in(&root, &p).unwrap();
         assert!(s.plan.is_none());
         assert!(s.plan_draft.unwrap().contains("## Phases"));
 
-        let s = pm_approve_plan(p.clone(), "# Project plan: Demo (edited)\n".into()).unwrap();
+        let s = approve_in(&root, &p, "# Project plan: Demo (edited)\n").unwrap();
         assert_eq!(s.plan.as_deref(), Some("# Project plan: Demo (edited)\n"));
         assert!(s.plan_draft.is_none(), "draft removed after approval");
-        assert!(pm_approve_plan(p, "   ".into()).is_err());
+        assert!(approve_in(&root, &p, "   ").is_err());
+    }
+
+    #[test]
+    fn moves_projects_to_a_new_root() {
+        let from = tmp("move-from");
+        let to = tmp("move-to").join("Stash");
+        status_in(&from, &project(None)).unwrap();
+        fs::create_dir_all(from.join("not-a-project")).unwrap();
+        assert_eq!(move_projects(&from, &to).unwrap(), 1);
+        assert!(to.join("demo-app").join(META).is_file());
+        assert!(from.join("not-a-project").is_dir(), "unrelated folders are left alone");
+
+        // A clash is refused before anything moves.
+        status_in(&from, &project(None)).unwrap();
+        assert!(move_projects(&from, &to).unwrap_err().contains("already has a folder"));
+        assert!(from.join("demo-app").is_dir());
     }
 
     /// Calls the real Claude Code CLI (uses the signed-in account). Run with:
@@ -608,41 +1073,51 @@ mod tests {
         let root = tmp("live");
         let src = tmp("live-src");
         fs::write(src.join("spec.md"), "# CSV export\n\n1. Users export the table as CSV.\n2. Export must finish in under 5 seconds for 10k rows.\n3. Admins can schedule a weekly export by email.\n").unwrap();
-        let p = root.to_string_lossy().into_owned();
+        let p = project(None);
         let mut b = brief(vec![src.join("spec.md").to_string_lossy().into_owned()]);
         b.objectives = "Add data export to the reporting tool".into();
-        pm_setup(p, b).unwrap();
+        let s = setup_in(&root, &p, &b).unwrap();
+        let dir = PathBuf::from(s.stash_dir);
 
         let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
-        let plan = run_claude(&root, plan_prompt("Demo", None, None), home).await.expect("claude run");
+        let plan = run_claude(&dir, None, plan_prompt("Demo", &dir, false, None, None), home).await.expect("claude run");
         println!("{plan}");
         assert!(plan.contains("## Phases"), "plan has phases");
         assert!(plan.to_lowercase().contains("spec.md"), "requirements cite the file");
-        assert!(!root.join("src").exists(), "Claude did not write files");
+        assert!(!dir.join("src").exists(), "Claude did not write files");
     }
 
     #[test]
     fn plan_prompt_and_fence() {
-        let p = plan_prompt("Demo", Some("old"), Some("merge phase 2 and 3"));
-        assert!(p.contains(".stashhub/requirements/") && p.contains("<draft>\nold") && p.contains("merge phase 2"));
-        assert!(!plan_prompt("Demo", None, None).contains("<draft>"));
+        let dir = PathBuf::from("C:\\Users\\me\\Stash\\demo");
+        let p = plan_prompt("Demo", &dir, true, Some("old"), Some("merge phase 2 and 3"));
+        assert!(p.contains("C:/Users/me/Stash/demo/requirements/") && p.contains("<draft>\nold") && p.contains("merge phase 2"));
+        assert!(p.contains("project's code"));
+        assert!(!plan_prompt("Demo", &dir, false, None, None).contains("<draft>"));
+        assert!(!plan_prompt("Demo", &dir, false, None, None).contains("project's code"));
         assert_eq!(strip_fence("```markdown\n# Plan\n- a\n```"), "# Plan\n- a");
         assert_eq!(strip_fence("# Plan"), "# Plan");
     }
 
     #[test]
-    fn memory_is_kept_and_parsed_newest_first() {
+    fn memory_is_parsed_newest_first() {
         let root = tmp("mem");
-        let p = root.to_string_lossy().into_owned();
-        pm_setup(p.clone(), brief(vec![])).unwrap();
-        let mem = root.join(".stashhub/memory.md");
-        let mut text = fs::read_to_string(&mem).unwrap();
+        let p = project(None);
+        let s = status_in(&root, &p).unwrap();
+        let mut text = fs::read_to_string(&s.memory_path).unwrap();
         text.push_str("\n## 2026-12-01 10:00 | first\n- done: a\n\n## 2026-12-02 11:00 | second\n- done: b\n");
-        fs::write(&mem, &text).unwrap();
-        pm_setup(p.clone(), brief(vec![])).unwrap();
-        let s = pm_status(p);
+        fs::write(&s.memory_path, &text).unwrap();
+        setup_in(&root, &p, &brief(vec![])).unwrap();
+        let s = status_in(&root, &p).unwrap();
         assert_eq!(s.memory_entry_count, 2);
         assert_eq!(s.memory[0].title, "2026-12-02 11:00 | second");
         assert_eq!(s.memory[1].body, "- done: a");
+    }
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slugify("StashHub"), "stashhub");
+        assert_eq!(slugify("  Project A / v2 "), "project-a-v2");
+        assert_eq!(slugify("!!!"), "project");
     }
 }

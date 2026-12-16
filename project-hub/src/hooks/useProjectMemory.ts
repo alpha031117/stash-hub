@@ -2,60 +2,73 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 
-// Shared Claude project memory, kept in <local_path>/.stashhub/ by the Rust
-// side (src-tauri/src/project_memory.rs). Desktop-only: these commands need the
-// Tauri shell, so in a plain browser everything here is disabled.
+// Each project's knowledge (brief, plan, progress, memory, requirement files)
+// lives in its Stash folder (default ~/Stash/<project>/), created as soon as the
+// project exists; a code folder (`local_path`) is optional and only gets a link
+// plus the Claude Code hooks. Rust side: src-tauri/src/project_memory.rs.
+// Desktop-only: in a plain browser everything here is disabled.
 
 export const memoryAvailable = isTauri()
 
 export type PmEntry = { title: string; body: string }
 
 export type PmStatus = {
-  path: string
-  folderExists: boolean
-  linked: boolean
+  /** The project's folder in the Stash. */
+  stashDir: string
+  codePath: string | null
+  codeFolderExists: boolean
+  codeLinked: boolean
   hooksInstalled: boolean
-  objectives: string | null
+  brief: string | null
+  /** `requirements/<name>`, relative to stashDir. */
   requirementFiles: string[]
   memoryPath: string
   /** Newest first, at most 50. */
   memory: PmEntry[]
   memoryEntryCount: number
-  /** Approved plan: .stashhub/project.md */
+  /** Approved plan: plan.md */
   plan: string | null
-  /** Unapproved draft: .stashhub/project.draft.md */
+  /** Unapproved draft: plan.draft.md */
   planDraft: string | null
+  /** Claude's "Where things stand" in progress.md. */
+  progressNow: string | null
+  /** Files moved in from an older <code folder>/.stashhub/ on this call. */
+  migrated: string[]
 }
 
 export type PmBrief = {
-  projectId: string
-  projectName: string
   objectives: string
   successCriteria: string
-  /** Absolute paths just picked, or `.stashhub/requirements/…` from before. */
+  /** Absolute paths just picked, or `requirements/…` (older: `.stashhub/requirements/…`) from before. */
   requirementFiles: string[]
 }
 
-const statusKey = (path: string | null | undefined) => ['project-memory', path ?? null]
+/** What the Rust side needs to find or create the project's Stash folder. */
+export type PmProject = { id: string; name: string; local_path?: string | null }
 
-export function useProjectMemoryStatus(path: string | null | undefined) {
+const toArg = (p: PmProject) => ({ id: p.id, name: p.name, codePath: p.local_path || null })
+
+const statusKey = (p: PmProject | null | undefined) => ['project-memory', p?.id ?? null, p?.local_path ?? null]
+
+export function useProjectMemoryStatus(project: PmProject | null | undefined) {
   return useQuery({
-    queryKey: statusKey(path),
-    enabled: memoryAvailable && !!path,
-    queryFn: () => invoke<PmStatus>('pm_status', { path }),
+    queryKey: statusKey(project),
+    enabled: memoryAvailable && !!project,
+    // Also creates the Stash folder (and moves an old .stashhub/ in) the first time.
+    queryFn: () => invoke<PmStatus>('pm_status', { project: toArg(project!) }),
     staleTime: 10_000,
     // Agents append to memory while StashHub is in the background.
     refetchOnWindowFocus: true,
   })
 }
 
-/** Write the brief into the folder and install the Claude Code hooks. */
+/** Write the brief into the Stash folder; with a code folder, link it and install the Claude Code hooks. */
 export function useSetupProjectMemory() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ path, brief }: { path: string; brief: PmBrief }) =>
-      invoke<PmStatus>('pm_setup', { path, brief }),
-    onSuccess: (status, { path }) => qc.setQueryData(statusKey(path), status),
+    mutationFn: ({ project, brief }: { project: PmProject; brief: PmBrief }) =>
+      invoke<PmStatus>('pm_setup', { project: toArg(project), brief }),
+    onSuccess: (status, { project }) => qc.setQueryData(statusKey(project), status),
   })
 }
 
@@ -63,31 +76,68 @@ export function useSetupProjectMemory() {
 export function useDraftPlan() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (args: { path: string; projectName: string; current?: string; feedback?: string }) =>
-      invoke<string>('pm_draft_plan', args),
-    onSuccess: (_plan, { path }) => qc.invalidateQueries({ queryKey: statusKey(path) }),
+    mutationFn: ({ project, current, feedback }: { project: PmProject; current?: string; feedback?: string }) =>
+      invoke<string>('pm_draft_plan', { project: toArg(project), current, feedback }),
+    onSuccess: (_plan, { project }) => qc.invalidateQueries({ queryKey: statusKey(project) }),
   })
 }
 
 export function useSavePlanDraft() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ path, text }: { path: string; text: string }) => invoke<void>('pm_save_plan_draft', { path, text }),
-    onSuccess: (_r, { path }) => qc.invalidateQueries({ queryKey: statusKey(path) }),
+    mutationFn: ({ project, text }: { project: PmProject; text: string }) =>
+      invoke<void>('pm_save_plan_draft', { project: toArg(project), text }),
+    onSuccess: (_r, { project }) => qc.invalidateQueries({ queryKey: statusKey(project) }),
   })
 }
 
-/** Approve: the text becomes .stashhub/project.md, which every Claude session then reads. */
+/** Approve: the text becomes plan.md, which every Claude session then reads. */
 export function useApprovePlan() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ path, text }: { path: string; text: string }) => invoke<PmStatus>('pm_approve_plan', { path, text }),
-    onSuccess: (status, { path }) => qc.setQueryData(statusKey(path), status),
+    mutationFn: ({ project, text }: { project: PmProject; text: string }) =>
+      invoke<PmStatus>('pm_approve_plan', { project: toArg(project), text }),
+    onSuccess: (status, { project }) => qc.setQueryData(statusKey(project), status),
   })
 }
 
-export async function pickProjectFolder(): Promise<string | null> {
-  const picked = await open({ directory: true, multiple: false, title: 'Project folder' })
+/** Rewrite the board section of progress.md. Resolves to true when the file changed. */
+export function writeBoard(project: PmProject, board: string) {
+  return invoke<boolean>('pm_write_board', { project: toArg(project), board })
+}
+
+export function revealFolder(path: string) {
+  return invoke<void>('pm_reveal', { path })
+}
+
+// ---------------------------------------------------------------- Stash folder setting
+
+export type StashRootInfo = { path: string; isDefault: boolean; projectCount: number }
+
+const ROOT_KEY = ['stash-root']
+
+export function useStashRoot() {
+  return useQuery({
+    queryKey: ROOT_KEY,
+    enabled: memoryAvailable,
+    queryFn: () => invoke<StashRootInfo>('stash_root_info'),
+  })
+}
+
+/** Use another Stash folder; the project folders are moved there. */
+export function useSetStashRoot() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (path: string) => invoke<StashRootInfo>('stash_root_set', { path }),
+    onSuccess: (info) => {
+      qc.setQueryData(ROOT_KEY, info)
+      qc.invalidateQueries({ queryKey: ['project-memory'] })
+    },
+  })
+}
+
+export async function pickProjectFolder(title = 'Code folder'): Promise<string | null> {
+  const picked = await open({ directory: true, multiple: false, title })
   return typeof picked === 'string' ? picked : null
 }
 
@@ -97,7 +147,7 @@ export async function pickRequirementFiles(): Promise<string[]> {
   return Array.isArray(picked) ? picked : [picked]
 }
 
-/** Display name for a requirement path, absolute or `.stashhub/…`. */
+/** Display name for a requirement path, absolute or `requirements/…`. */
 export function fileLabel(p: string): string {
   return p.split(/[\\/]/).pop() ?? p
 }

@@ -72,8 +72,8 @@ type Props = {
   open: boolean
   onOpenChange: (open: boolean) => void
   project?: Project
-  /** After a new project is created; `folderLinked` = its folder was set up for Claude. */
-  onCreated?: (project: Project, folderLinked: boolean) => void
+  /** After a new project is created; `stashReady` = its Stash folder (brief, memory…) was written. */
+  onCreated?: (project: Project, stashReady: boolean) => void
 }
 
 function defaults(project?: Project, companyId = ''): FormValues {
@@ -122,8 +122,6 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
     }
   }, [open, project, form, onlyCompany])
 
-  const localPath = form.watch('local_path')
-
   const chooseFolder = async () => {
     const dir = await pickProjectFolder()
     if (dir) form.setValue('local_path', dir, { shouldDirty: true })
@@ -157,13 +155,13 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
       setCreated(saved)
     }
 
-    if (path && memoryAvailable) {
+    // Every project gets its Stash folder (brief, plan, progress, memory,
+    // requirement files); a code folder, if given, is linked to it.
+    if (memoryAvailable) {
       try {
         const status = await setupMemory.mutateAsync({
-          path,
+          project: { id: saved.id, name: saved.name, local_path: path || null },
           brief: {
-            projectId: saved.id,
-            projectName: saved.name,
             objectives: row.objectives ?? '',
             successCriteria: row.success_criteria ?? '',
             requirementFiles: files,
@@ -176,7 +174,7 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
       }
     }
     onOpenChange(false)
-    if (!isEdit) onCreated?.(saved, !!path && memoryAvailable)
+    if (!isEdit) onCreated?.(saved, memoryAvailable)
   }
 
   const selectedColor = form.watch('color')
@@ -382,7 +380,7 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
                   name="local_path"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Project folder</FormLabel>
+                      <FormLabel>Code folder (optional)</FormLabel>
                       <div className="flex gap-2">
                         <FormControl>
                           <Input placeholder="C:\path\to\project" {...field} />
@@ -393,8 +391,10 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
                         </Button>
                       </div>
                       <FormDescription>
-                        StashHub writes the brief and memory to <code>.stashhub/</code> here and
-                        adds the memory hooks to <code>.claude/settings.json</code>.
+                        The brief, plan, progress and memory live in this project's Stash folder
+                        (<code>~/Stash</code>). If the project has code, pick its folder: Claude
+                        sessions there then load them automatically (StashHub adds a link and the
+                        hooks to <code>.claude/settings.json</code>).
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
@@ -409,8 +409,6 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
                       variant="outline"
                       size="sm"
                       onClick={addFiles}
-                      disabled={!localPath.trim()}
-                      title={localPath.trim() ? undefined : 'Choose the project folder first'}
                     >
                       <Paperclip className="size-3.5" />
                       Attach
@@ -418,7 +416,7 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
                   </div>
                   {files.length === 0 ? (
                     <p className="text-xs text-muted-foreground">
-                      Specs, PRDs, designs… Copied into <code>.stashhub/requirements/</code> so Claude can read them.
+                      Specs, PRDs, designs… Copied into the project's Stash folder so Claude can read them.
                     </p>
                   ) : (
                     <ul className="space-y-1">
@@ -446,13 +444,13 @@ export function ProjectDialog({ open, onOpenChange, project, onCreated }: Props)
               </>
             ) : (
               <p className="text-xs text-muted-foreground">
-                Linking a project folder and attaching requirement files is only available in the desktop app.
+                The Stash folder, code folder and requirement files are only available in the desktop app.
               </p>
             )}
 
             {setupError && (
               <p className="text-sm text-destructive">
-                Project saved, but the folder could not be set up: {setupError}
+                Project saved, but its Stash folder could not be set up: {setupError}
               </p>
             )}
 

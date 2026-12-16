@@ -3,6 +3,7 @@ import { useParams, Link, useLocation } from 'react-router-dom'
 import { ArrowLeft, BrainCircuit, ListChecks, Target } from 'lucide-react'
 import { useProjects } from '@/hooks/useProjects'
 import { memoryAvailable, useProjectMemoryStatus } from '@/hooks/useProjectMemory'
+import { useBoardSync } from '@/hooks/useBoardSync'
 import { Board } from '@/components/kanban/Board'
 import { Button } from '@/components/ui/button'
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
@@ -15,7 +16,9 @@ export function ProjectDetail() {
   const location = useLocation()
   const { data: projects = [] } = useProjects()
   const project = projects.find((p) => p.id === projectId)
-  const { data: memory } = useProjectMemoryStatus(project?.local_path)
+  // Also creates the project's Stash folder the first time it's opened.
+  const { data: memory } = useProjectMemoryStatus(project)
+  useBoardSync(project)
   const [briefOpen, setBriefOpen] = useState(false)
   const [memoryOpen, setMemoryOpen] = useState(false)
   // Opened straight after creating a project (kickoff), see ProjectList.
@@ -23,11 +26,10 @@ export function ProjectDetail() {
 
   if (!projectId) return null
 
-  // Kickoff steps, in order: brief → folder → plan. Claude sessions in the
-  // folder read all three, so prompt for whichever is missing first.
+  // Kickoff steps, in order: brief → plan. Both live in the project's Stash
+  // folder, which every Claude session reads; a code folder is optional.
   const needsBrief = project && !project.objectives
-  const needsFolder = project && !needsBrief && !project.local_path && memoryAvailable
-  const needsPlan = project && !needsBrief && !needsFolder && memory && !memory.plan
+  const needsPlan = project && !needsBrief && memory && !memory.plan
   const banner = needsBrief
     ? {
         title: 'Set the objectives before starting.',
@@ -35,23 +37,16 @@ export function ProjectDetail() {
         action: 'Write brief',
         onClick: () => setBriefOpen(true),
       }
-    : needsFolder
+    : needsPlan
       ? {
-          title: 'Link the project folder.',
-          body: 'Claude sessions there will then load the brief and save what they do to shared memory.',
-          action: 'Link folder',
-          onClick: () => setBriefOpen(true),
+          title: memory?.planDraft ? 'The project plan is waiting for approval.' : 'Plan the phases.',
+          body: memory?.planDraft
+            ? 'Review the draft and approve it, so Claude works phase by phase.'
+            : 'Claude drafts phases from the brief and requirement files; you edit and approve.',
+          action: memory?.planDraft ? 'Review plan' : 'Draft plan',
+          onClick: () => setPlanOpen(true),
         }
-      : needsPlan
-        ? {
-            title: memory?.planDraft ? 'The project plan is waiting for approval.' : 'Plan the phases.',
-            body: memory?.planDraft
-              ? 'Review the draft and approve it, so Claude works phase by phase.'
-              : 'Claude drafts phases from the brief and requirement files; you edit and approve.',
-            action: memory?.planDraft ? 'Review plan' : 'Draft plan',
-            onClick: () => setPlanOpen(true),
-          }
-        : null
+      : null
 
   return (
     <div className="space-y-4 flex flex-col flex-1 min-h-0">
@@ -80,7 +75,7 @@ export function ProjectDetail() {
         )}
         {project && (
           <div className="ml-auto flex gap-2">
-            {project.local_path && memoryAvailable && (
+            {memoryAvailable && (
               <Button variant="outline" size="sm" onClick={() => setPlanOpen(true)}>
                 <ListChecks className="size-3.5" />
                 Plan
