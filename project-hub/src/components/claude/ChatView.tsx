@@ -2,17 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowUp,
-  Check,
   ChevronDown,
-  ChevronRight,
   FolderOpen,
   Gauge,
   Loader2,
   ShieldCheck,
   Sparkles,
   Square,
-  Wrench,
-  X,
 } from 'lucide-react'
 import {
   answerPermission,
@@ -28,6 +24,8 @@ import {
   type ClaudeSession,
 } from '@/lib/claudeSessions'
 import { Markdown } from '@/components/Markdown'
+import { ToolGroup } from '@/components/claude/ToolGroup'
+import { groupItems } from '@/lib/toolGroups'
 import { ContinueBar } from '@/components/claude/ContinueBar'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -145,9 +143,14 @@ export function ChatView({ session }: { session: ClaudeSession }) {
     <div className="flex h-full flex-col">
       <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
         <div className="mx-auto max-w-3xl space-y-3">
-          {chat.items.map((item) => (
-            <Item key={item.key} item={item} sessionId={session.id} live={!ended} />
-          ))}
+          {groupItems(chat.items).map((b, i, all) =>
+            b.kind === 'tools' ? (
+              // The last group while Claude is still working shows its newest call.
+              <ToolGroup key={b.key} tools={b.tools} active={chat.busy && i === all.length - 1} />
+            ) : (
+              <Item key={b.item.key} item={b.item} sessionId={session.id} live={!ended} />
+            ),
+          )}
           {chat.streaming && (
             <div className="text-sm">
               <Markdown text={chat.streaming} />
@@ -376,7 +379,7 @@ function Item({ item, sessionId, live }: { item: ChatItem; sessionId: string; li
         </div>
       )
     case 'tool':
-      return <ToolCard item={item} />
+      return <ToolGroup tools={[item]} active={false} />
     case 'permission':
       return <PermissionCard item={item} sessionId={sessionId} live={live} />
     case 'result':
@@ -399,53 +402,6 @@ function Item({ item, sessionId, live }: { item: ChatItem; sessionId: string; li
         </div>
       )
   }
-}
-
-function ToolCard({ item }: { item: Extract<ChatItem, { type: 'tool' }> }) {
-  const [open, setOpen] = useState(false)
-  const summary = toolSummary(item.name, item.input)
-  return (
-    <div className="rounded-lg border bg-muted/30 text-xs">
-      <button
-        type="button"
-        className="flex w-full items-center gap-2 px-3 py-2 text-left"
-        onClick={() => setOpen(!open)}
-      >
-        <ChevronRight
-          className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')}
-        />
-        <Wrench className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="font-medium">{item.name}</span>
-        <span className="truncate font-mono text-muted-foreground">{clip(summary, 160)}</span>
-        <span className="ml-auto shrink-0">
-          {!item.result ? (
-            <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
-          ) : item.result.isError ? (
-            <X className="size-3.5 text-destructive" />
-          ) : (
-            <Check className="size-3.5 text-green-600" />
-          )}
-        </span>
-      </button>
-      {open && (
-        <div className="space-y-2 border-t px-3 py-2">
-          <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px]">
-            {JSON.stringify(item.input, null, 2)}
-          </pre>
-          {item.result && (
-            <pre
-              className={cn(
-                'max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-background p-2 font-mono text-[11px]',
-                item.result.isError && 'text-destructive',
-              )}
-            >
-              {clip(item.result.text || '(no output)', 20000)}
-            </pre>
-          )}
-        </div>
-      )}
-    </div>
-  )
 }
 
 function PermissionCard({
