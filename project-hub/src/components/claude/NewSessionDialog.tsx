@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
+import { NEW_SESSION } from '@/lib/sessionGroups'
 import { DEFAULT_PERMISSION_MODE } from '@/lib/claudePrefs'
 
 const DEFAULT = '__default__'
@@ -39,6 +40,8 @@ type Props = {
   onOpenChange: (open: boolean) => void
   accounts: ClaudeAccount[]
   initialAccount?: string | null
+  /** Start on this project (the + beside a project in the session list). */
+  initialProject?: string | null
 }
 
 export function NewSessionDialog(props: Props) {
@@ -50,7 +53,7 @@ export function NewSessionDialog(props: Props) {
   )
 }
 
-function NewSessionForm({ onOpenChange, accounts, initialAccount }: Props) {
+function NewSessionForm({ onOpenChange, accounts, initialAccount, initialProject }: Props) {
   const projects = useProjects()
   // Projects of the workspace (company) picked in the sidebar.
   const list = [...(projects.data ?? [])].sort((a, b) => a.name.localeCompare(b.name))
@@ -60,7 +63,7 @@ function NewSessionForm({ onOpenChange, accounts, initialAccount }: Props) {
   const [account, setAccount] = useState(
     () => initialAccount ?? accounts.find((a) => a.isMain)?.id ?? accounts[0]?.id ?? '',
   )
-  const [projectId, setProjectId] = useState<string | null>(null)
+  const [projectId, setProjectId] = useState<string | null>(initialProject ?? null)
   const [model, setModel] = useState(DEFAULT)
   const [mode, setMode] = useState<string>(DEFAULT_PERMISSION_MODE)
   const [starting, setStarting] = useState(false)
@@ -74,7 +77,8 @@ function NewSessionForm({ onOpenChange, accounts, initialAccount }: Props) {
   const acc = accounts.find((a) => a.id === account)
   // Default to the first project once the list has loaded.
   const project = list.find((p) => p.id === projectId) ?? list[0] ?? null
-  const title = project?.name ?? 'Claude Code'
+  // Listed under its project, so it's named after its first message rather than the project.
+  const title = NEW_SESSION
 
   const start = async () => {
     if (!acc) return
