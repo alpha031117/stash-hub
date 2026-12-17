@@ -283,6 +283,17 @@ ListAgents,LSP,McpTaskCheck,Monitor,NotebookEdit,PowerShell,PublishPlugin,PushNo
 ReportFindings,ScheduleWakeup,SendMessage,ShareOnboardingGuide,Skill,TaskStop,ToolSearch,WebSearch,Workflow,Write,\
 TaskCreate,TaskGet,TaskList,TaskUpdate";
 
+/// This computer's name. Saved sessions are listed per machine, because Claude
+/// Code's transcript, and so `--resume`, only exists where the session ran.
+#[tauri::command]
+pub fn machine_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "this-computer".into())
+}
+
 pub(crate) fn chat_args(opts: &ChatStart) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
