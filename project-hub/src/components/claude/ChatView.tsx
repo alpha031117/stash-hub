@@ -1,15 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import {
-  AlertTriangle,
-  ArrowUp,
-  ChevronDown,
-  FolderOpen,
-  Gauge,
-  Loader2,
-  ShieldCheck,
-  Sparkles,
-  Square,
-} from 'lucide-react'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import { AlertTriangle, ArrowUp, ChevronDown, FolderOpen, Gauge, ShieldCheck, Sparkles, Square } from 'lucide-react'
 import {
   answerPermission,
   isRunning,
@@ -26,6 +16,8 @@ import {
 import { Markdown } from '@/components/Markdown'
 import { ToolGroup } from '@/components/claude/ToolGroup'
 import { groupItems } from '@/lib/toolGroups'
+import { chatTurns, isPlanTool } from '@/lib/chatPlan'
+import { PlanCard, WorkingLine } from '@/components/claude/ChatProgress'
 import { ContinueBar } from '@/components/claude/ContinueBar'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -99,6 +91,7 @@ export function ChatView({ session }: { session: ClaudeSession }) {
   if (!chat) return null
   const waiting = chat.items.some((i) => i.type === 'permission' && !i.decision)
   const empty = chat.items.length === 0 && !chat.streaming
+  const turns = chatTurns(chat.items)
 
   const submit = () => {
     const text = draft.trim()
@@ -143,23 +136,35 @@ export function ChatView({ session }: { session: ClaudeSession }) {
     <div className="flex h-full flex-col">
       <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
         <div className="mx-auto max-w-3xl space-y-3">
-          {groupItems(chat.items).map((b, i, all) =>
-            b.kind === 'tools' ? (
-              // The last group while Claude is still working shows its newest call.
-              <ToolGroup key={b.key} tools={b.tools} active={chat.busy && i === all.length - 1} />
-            ) : (
-              <Item key={b.item.key} item={b.item} sessionId={session.id} live={!ended} />
-            ),
-          )}
-          {chat.streaming && (
-            <div className="text-sm">
-              <Markdown text={chat.streaming} />
-            </div>
-          )}
-          {chat.busy && !chat.streaming && !waiting && (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" /> Working…
-            </div>
+          {turns.map((t, ti) => {
+            const live = chat.busy && ti === turns.length - 1
+            // Task-list calls show as the checklist; the sentence used as its heading isn't repeated.
+            const shown = t.items.filter(
+              (i) => !(i.type === 'tool' && isPlanTool(i.name)) && i.key !== t.plan?.titleKey,
+            )
+            return (
+              <Fragment key={t.key}>
+                {groupItems(shown).map((b) =>
+                  b.kind === 'tools' ? (
+                    <ToolGroup key={b.key} tools={b.tools} active={false} />
+                  ) : (
+                    <Item key={b.item.key} item={b.item} sessionId={session.id} live={!ended} />
+                  ),
+                )}
+                {live && chat.streaming && (
+                  <div className="text-sm">
+                    <Markdown text={chat.streaming} />
+                  </div>
+                )}
+                {t.plan && <PlanCard plan={t.plan} />}
+                {t.done.map((i) => (
+                  <Item key={i.key} item={i} sessionId={session.id} live={!ended} />
+                ))}
+              </Fragment>
+            )
+          })}
+          {chat.busy && !waiting && (
+            <WorkingLine turn={turns[turns.length - 1]} streaming={!!chat.streaming} since={chat.busySince ?? null} />
           )}
           <div ref={end} />
         </div>

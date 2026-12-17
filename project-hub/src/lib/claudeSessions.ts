@@ -559,6 +559,7 @@ export async function setChatPermissionMode(id: string, mode: string) {
 export async function sendChatMessage(id: string, text: string) {
   patchChat(id, (c) => ({
     busy: true,
+    busySince: Date.now(),
     streaming: '',
     items: [...c.items, { type: 'user', key: nextKey('user'), text }],
   }))

@@ -51,6 +51,8 @@ export type ChatState = {
   /** Text of the reply being streamed. */
   streaming: string
   busy: boolean
+  /** When the current turn started (ms), for the working line's timer. */
+  busySince?: number | null
   claudeSessionId: string | null
   model: string | null
   permissionMode: string | null
