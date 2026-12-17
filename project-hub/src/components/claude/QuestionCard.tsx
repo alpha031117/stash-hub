@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronLeft, ChevronRight, CircleDot } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight } from 'lucide-react'
 import { answerQuestion, type ChatItem } from '@/lib/claudeSessions'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -77,6 +77,15 @@ export function QuestionCard({ item, sessionId, live }: { item: Item; sessionId:
     }
   }
 
+  const skip = async () => {
+    setBusy(true)
+    try {
+      await answerQuestion(sessionId, item.requestId, null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   // Next unanswered question, or send when they all have an answer.
   const advance = (all: Draft[]) => {
     const next = all.findIndex((d, i) => i > index && !answerOf(d))
@@ -101,12 +110,25 @@ export function QuestionCard({ item, sessionId, live }: { item: Item; sessionId:
 
   return (
     <div className="space-y-3">
-      <span className="inline-flex items-center gap-2 rounded-full bg-amber-500/12 px-3 py-1 text-xs font-medium text-amber-700 dark:text-amber-400">
-        <CircleDot className="size-3.5" />
-        Needs your input
-      </span>
+      <div className="flex items-center gap-2.5">
+        <span className="flex size-[18px] items-center justify-center rounded-full border-2 border-amber-500/60">
+          <span className="size-2 animate-pulse rounded-full bg-amber-500" />
+        </span>
+        <span className="rounded-full bg-amber-500/12 px-3 py-1 text-sm font-medium text-amber-700 dark:text-amber-400">
+          Needs your input
+        </span>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={skip}
+          title="Skip: Claude goes on without an answer"
+          className="ml-auto rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+        >
+          Skip
+        </button>
+      </div>
       <div className="rounded-2xl border bg-muted/30 p-4 shadow-sm">
-        <p className="mb-3 text-[15px] font-semibold leading-snug">{q.question}</p>
+        <p className="mb-3 px-1 text-base font-semibold leading-snug">{q.question}</p>
         {q.multiSelect && <p className="-mt-2 mb-3 text-xs text-muted-foreground">Pick any that apply.</p>}
         <div className="space-y-1">
           {q.options.map((o, i) => {
@@ -120,8 +142,10 @@ export function QuestionCard({ item, sessionId, live }: { item: Item; sessionId:
                 disabled={busy}
                 onClick={() => pick(o.label)}
               >
-                <span className="block text-sm">{o.label}</span>
-                {o.description && <span className="block text-xs text-muted-foreground">{o.description}</span>}
+                <span className="block text-[15px] leading-snug">{o.label}</span>
+                {o.description && (
+                  <span className="mt-0.5 block text-sm leading-snug text-muted-foreground">{o.description}</span>
+                )}
               </OptionRow>
             )
           })}
@@ -134,55 +158,42 @@ export function QuestionCard({ item, sessionId, live }: { item: Item; sessionId:
             onSubmit={(d) => update(d, true)}
           />
         </div>
-        <div className="mt-3 flex items-center gap-1 text-sm">
-          {questions.length > 1 && (
-            <>
-              <button
-                type="button"
-                disabled={index === 0}
-                onClick={() => setIndex(index - 1)}
-                title="Previous question"
-                className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
-              >
-                <ChevronLeft className="size-4" />
-              </button>
-              <span className="tabular-nums text-muted-foreground">
-                {index + 1} of {questions.length}
-              </span>
-              <button
-                type="button"
-                disabled={last}
-                onClick={() => setIndex(index + 1)}
-                title="Next question"
-                className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
-              >
-                <ChevronRight className="size-4" />
-              </button>
-            </>
-          )}
-          <div className="ml-auto flex items-center gap-1">
-            {q.multiSelect && (
-              <Button size="sm" disabled={busy || !answerOf(draft)} onClick={() => advance(drafts)}>
-                {drafts.every((d, i) => i === index || answerOf(d)) ? 'Send' : 'Next'}
-              </Button>
+        {(questions.length > 1 || q.multiSelect) && (
+          <div className="mt-3 flex items-center gap-1 text-sm">
+            {questions.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  disabled={index === 0}
+                  onClick={() => setIndex(index - 1)}
+                  title="Previous question"
+                  className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                >
+                  <ChevronLeft className="size-4" />
+                </button>
+                <span className="tabular-nums text-muted-foreground">
+                  {index + 1} of {questions.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={last}
+                  onClick={() => setIndex(index + 1)}
+                  title="Next question"
+                  className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                >
+                  <ChevronRight className="size-4" />
+                </button>
+              </>
             )}
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true)
-                try {
-                  await answerQuestion(sessionId, item.requestId, null)
-                } finally {
-                  setBusy(false)
-                }
-              }}
-            >
-              Skip
-            </Button>
+            <div className="ml-auto flex items-center gap-1">
+              {q.multiSelect && (
+                <Button size="sm" disabled={busy || !answerOf(draft)} onClick={() => advance(drafts)}>
+                  {drafts.every((d, i) => i === index || answerOf(d)) ? 'Send' : 'Next'}
+                </Button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   )
@@ -209,7 +220,7 @@ function OptionRow({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        'flex w-full items-start gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-muted disabled:opacity-60',
+        'flex w-full items-start gap-3.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-muted disabled:opacity-60',
         on && 'bg-muted',
       )}
     >
@@ -225,7 +236,7 @@ function Badge({ on, check, children }: { on: boolean; check?: boolean; children
   return (
     <span
       className={cn(
-        'flex size-7 shrink-0 items-center justify-center rounded-lg text-xs font-medium',
+        'flex size-8 shrink-0 items-center justify-center rounded-lg text-sm font-medium',
         on ? 'bg-foreground text-background' : 'bg-muted text-muted-foreground',
       )}
     >
@@ -263,11 +274,11 @@ function OtherRow({
         disabled={disabled}
         onClick={() => onChange({ ...draft, otherOn: true, picked: multi ? draft.picked : [] })}
       >
-        <span className="block text-sm text-muted-foreground">Something else</span>
+        <span className="block pt-1 text-[15px] text-muted-foreground">Something else</span>
       </OptionRow>
     )
   return (
-    <div className="flex items-center gap-3 rounded-xl bg-muted px-2.5 py-2">
+    <div className="flex items-center gap-3.5 rounded-xl bg-muted px-3 py-2.5">
       <Badge on>{letter}</Badge>
       <input
         ref={input}
@@ -282,7 +293,7 @@ function OtherRow({
           if (e.key === 'Escape') onChange({ ...draft, otherOn: false, other: '' })
         }}
         placeholder="Type your answer, then press Enter"
-        className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+        className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-muted-foreground"
       />
     </div>
   )
