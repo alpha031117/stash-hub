@@ -34,7 +34,6 @@ import {
 } from '@/hooks/useClaudeAccounts'
 import { revealFolder } from '@/hooks/useProjectMemory'
 import {
-  closeSession,
   isRunning,
   openSession,
   startTerminal,
@@ -49,6 +48,8 @@ import { ChatView } from '@/components/claude/ChatView'
 import { TerminalView } from '@/components/claude/TerminalView'
 import { UsageTab } from '@/components/claude/UsageTab'
 import { NewSessionDialog } from '@/components/claude/NewSessionDialog'
+import { ProjectSessions } from '@/components/claude/SessionList'
+import { sessionLabel } from '@/lib/sessionGroups'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -91,7 +92,7 @@ function ClaudePage() {
   const accounts = useClaudeAccounts()
   const { sessions, activeId, setActive } = useSessions()
   const qc = useQueryClient()
-  const [newOpen, setNewOpen] = useState<{ account: string | null } | null>(null)
+  const [newOpen, setNewOpen] = useState<{ account: string | null; project?: string | null } | null>(null)
   const panel = usePanel()
 
   // Ctrl+Alt+E / Ctrl+T / Ctrl+Shift+J open the panel's tools (before the terminal sees them).
@@ -141,6 +142,8 @@ function ClaudePage() {
     setActive(sessions.findLast((s) => s.accountId === id)?.id ?? null)
   }
   const newAs = () => setNewOpen({ account: selected?.id ?? null })
+  // The + beside a project: a new session there, as the selected account.
+  const newIn = (project: string | null) => setNewOpen({ account: selected?.id ?? null, project })
   // The whole left column folds into a strip of icons (saved).
   const [folded, setFolded] = useState(() => localStorage.getItem(FOLDED_KEY) === '1')
   const slot = useSidebarSlot((s) => s.el)
@@ -162,6 +165,7 @@ function ClaudePage() {
             onSelect={select}
             onOpen={openSession}
             onNew={newAs}
+            onNewIn={newIn}
           />,
           slot,
         )
@@ -203,9 +207,7 @@ function ClaudePage() {
             </Section>
 
             <Section title={selected ? `Sessions · ${selected.label}` : 'Sessions'}>
-              {shown.map((s) => (
-                <SessionRow key={s.id} session={s} active={s.id === activeId} onClick={() => openSession(s.id)} />
-              ))}
+              <ProjectSessions sessions={shown} activeId={activeId} onOpen={openSession} onNew={newIn} />
               {/* Runs as the selected account. */}
               <button
                 type="button"
@@ -263,6 +265,7 @@ function ClaudePage() {
         onOpenChange={(o) => !o && setNewOpen(null)}
         accounts={list}
         initialAccount={newOpen?.account}
+        initialProject={newOpen?.project}
       />
     </div>
   )
@@ -336,6 +339,7 @@ function SidebarSessions({
   onSelect,
   onOpen,
   onNew,
+  onNewIn,
 }: {
   accounts: ClaudeAccount[]
   selected: ClaudeAccount | null
@@ -344,6 +348,7 @@ function SidebarSessions({
   onSelect: (id: string) => void
   onOpen: (id: string) => void
   onNew: () => void
+  onNewIn: (project: string | null) => void
 }) {
   const wide = useUiStore((s) => s.sidebarOpen)
   const row = cn('flex w-full items-center gap-2.5 rounded-md text-sm', wide ? 'px-2 py-1' : 'h-10 justify-center')
@@ -363,30 +368,37 @@ function SidebarSessions({
         </button>
       ))}
       <div className="mx-auto my-1 w-8 border-t" />
-      {sessions.map((s) => {
-        const Icon = s.remote ? Radio : s.kind === 'terminal' ? SquareTerminal : MessageSquare
-        return (
-          <button
-            key={s.id}
-            type="button"
-            onClick={() => onOpen(s.id)}
-            title={wide ? undefined : `${s.title} · ${s.kind === 'chat' ? 'Chat' : 'Terminal'}`}
-            className={cn(
-              row,
-              'relative text-muted-foreground hover:text-foreground',
-              s.id === activeId ? 'bg-sidebar-accent text-foreground' : 'hover:bg-sidebar-accent/60',
-            )}
-          >
-            <span className="flex size-8 shrink-0 items-center justify-center">
-              <Icon className="size-4" />
-            </span>
-            {wide && <span className="min-w-0 flex-1 truncate text-left">{s.title}</span>}
-            {isRunning(s) && (
-              <span className={cn('size-1.5 rounded-full bg-green-500', !wide && 'absolute right-1.5 top-2')} />
-            )}
-          </button>
-        )
-      })}
+      {/* Wide: sessions under their projects, with the row menu; narrow: just icons. */}
+      {wide ? (
+        <ProjectSessions sessions={sessions} activeId={activeId} onOpen={onOpen} onNew={onNewIn} compact />
+      ) : (
+        <>
+          {sessions.map((s) => {
+            const Icon = s.remote ? Radio : s.kind === 'terminal' ? SquareTerminal : MessageSquare
+            return (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => onOpen(s.id)}
+                title={wide ? undefined : `${s.title} · ${s.kind === 'chat' ? 'Chat' : 'Terminal'}`}
+                className={cn(
+                  row,
+                  'relative text-muted-foreground hover:text-foreground',
+                  s.id === activeId ? 'bg-sidebar-accent text-foreground' : 'hover:bg-sidebar-accent/60',
+                )}
+              >
+                <span className="flex size-8 shrink-0 items-center justify-center">
+                  <Icon className="size-4" />
+                </span>
+                {wide && <span className="min-w-0 flex-1 truncate text-left">{s.title}</span>}
+                {isRunning(s) && (
+                  <span className={cn('size-1.5 rounded-full bg-green-500', !wide && 'absolute right-1.5 top-2')} />
+                )}
+              </button>
+            )
+          })}
+        </>
+      )}
       <button
         type="button"
         onClick={onNew}
@@ -665,44 +677,6 @@ function AddAccount() {
   )
 }
 
-function SessionRow({ session: s, active, onClick }: { session: ClaudeSession; active: boolean; onClick: () => void }) {
-  const Icon = s.remote ? Radio : s.kind === 'terminal' ? SquareTerminal : MessageSquare
-  const running = isRunning(s)
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onClick}
-      onKeyDown={(e) => e.key === 'Enter' && onClick()}
-      className={cn(
-        'group flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5',
-        active ? 'bg-muted' : 'hover:bg-muted/60',
-      )}
-    >
-      <Icon className={cn('size-4 shrink-0', s.remote ? 'text-green-600' : 'text-muted-foreground')} />
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-sm">{s.title}</div>
-        <div className="truncate text-xs text-muted-foreground">
-          {s.accountLabel} · {s.kind === 'chat' ? 'Chat' : s.signIn ? 'Sign-in' : 'Terminal'}
-          {s.restored ? ' · saved' : !running && ' · ended'}
-        </div>
-      </div>
-      <span className={cn('size-2 shrink-0 rounded-full', running ? 'bg-green-500' : 'bg-slate-300')} />
-      <button
-        type="button"
-        title={running ? 'Stop and close' : 'Close'}
-        className="rounded p-0.5 text-muted-foreground opacity-0 hover:bg-background hover:text-foreground group-hover:opacity-100"
-        onClick={(e) => {
-          e.stopPropagation()
-          void closeSession(s.id)
-        }}
-      >
-        <X className="size-3.5" />
-      </button>
-    </div>
-  )
-}
-
 function EmptyState({
   accounts,
   account,
@@ -767,6 +741,8 @@ function SessionHeader({ session, onUnfold }: { session: ClaudeSession | null; o
   const panel = usePanel()
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const items = useSessions((s) => (session ? s.chats[session.id]?.items : undefined))
+  const label = session ? sessionLabel(session, items) : ''
 
   const go = async (to: SessionKind, opts?: { remote?: string | null }) => {
     if (!session) return
@@ -821,8 +797,10 @@ function SessionHeader({ session, onUnfold }: { session: ClaudeSession | null; o
       )}
       {session && (
         <div className="min-w-0 truncate text-sm">
-          <span className="font-medium">{session.title}</span>
-          <span className="text-muted-foreground"> · {session.accountLabel}</span>
+          <span className="font-medium">{label}</span>
+          <span className="text-muted-foreground">
+            {session.project && ` · ${session.project.name}`} · {session.accountLabel}
+          </span>
         </div>
       )}
       {error && <span className="truncate text-xs text-destructive">{error}</span>}

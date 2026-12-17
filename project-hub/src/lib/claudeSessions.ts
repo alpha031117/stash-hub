@@ -23,6 +23,7 @@ import {
   type ChatState,
 } from '@/lib/claudeChat'
 import { DEFAULT_PERMISSION_MODE } from '@/lib/claudePrefs'
+import { sessionLabel, titleFrom } from '@/lib/sessionGroups'
 
 export type { ChatItem, ChatState, ModelOption, PermissionSuggestion } from '@/lib/claudeChat'
 
@@ -66,6 +67,8 @@ export type ClaudeSession = {
   effort?: string | null
   /** The model id the chat was using when it switched to the terminal, to tell whether /model changed it there. */
   modelInUse?: string | null
+  /** The user named it: its first message no longer renames it. */
+  renamed?: boolean
 }
 
 export const isRunning = (s: ClaudeSession) => s.exitCode == null && !s.restored
@@ -502,12 +505,17 @@ export type StartChat = {
   items?: ChatItem[]
   /** Note added after `items` ('' for none). */
   note?: string
+  /** With `resume`: a copy of that conversation under a new id (Fork); the original stays as it was. */
+  fork?: boolean
+  renamed?: boolean
 }
 
 export async function startChat(opts: StartChat): Promise<string> {
   await ensureListening()
   // A new chat (or one that never had a mode) starts in the mode last used, Auto at first.
   const permissionMode = opts.permissionMode ?? DEFAULT_PERMISSION_MODE
+  // A fork gets its own id up front, so it can be continued before Claude has replied.
+  const forkId = opts.fork && opts.resume ? crypto.randomUUID() : null
   const id = await invoke<string>('chat_start', {
     opts: {
       account: opts.accountId,
@@ -516,8 +524,11 @@ export async function startChat(opts: StartChat): Promise<string> {
       permissionMode,
       effort: opts.effort ?? null,
       resume: opts.resume ?? null,
+      fork: !!forkId,
+      sessionId: forkId,
     },
   })
+  const claudeSessionId = forkId ?? opts.resume ?? null
   const after = opts.note ?? 'Continued: Claude Code remembers this conversation.'
   const items = opts.items ? [...opts.items, ...(after ? [note(after, 'info')] : [])] : []
   addSession(
@@ -532,13 +543,14 @@ export async function startChat(opts: StartChat): Promise<string> {
       exitCode: null,
       remote: null,
       signIn: false,
-      claudeSessionId: opts.resume ?? null,
+      claudeSessionId,
       model: opts.model ?? null,
       permissionMode,
       effort: opts.effort ?? null,
+      ...(opts.renamed ? { renamed: true } : {}),
     },
     opts.replaces,
-    { ...emptyChat(), items, claudeSessionId: opts.resume ?? null },
+    { ...emptyChat(), items, claudeSessionId },
   )
   flushEarly(id)
   // The model and effort actually in use (account settings included).
@@ -601,6 +613,39 @@ function currentSettings(
   }
 }
 
+/** Names a session (the row menu's Rename). Blank keeps the current name. */
+export function renameSession(id: string, title: string) {
+  const t = title.trim()
+  if (t) patchSession(id, { title: t.slice(0, 120), renamed: true })
+}
+
+/**
+ * Fork (the row menu): a new chat that starts as a copy of this conversation,
+ * under its own id, with the same account, project and settings. The original
+ * isn't touched and can keep running. Needs a saved conversation.
+ */
+export async function forkSession(id: string): Promise<string> {
+  const s = useSessions.getState().sessions.find((x) => x.id === id)
+  if (!s?.claudeSessionId) throw new Error('Nothing to fork yet: send a message first.')
+  const lines = await invoke<string[] | null>('session_transcript', {
+    account: s.accountId,
+    sessionId: s.claudeSessionId,
+  }).catch(() => null)
+  if (!lines?.length) throw new Error('Nothing to fork yet: send a message first.')
+  return startChat({
+    accountId: s.accountId,
+    accountLabel: s.accountLabel,
+    project: s.project,
+    title: `${sessionLabel(s, useSessions.getState().chats[id]?.items)} (fork)`,
+    renamed: true,
+    ...currentSettings(s, lines),
+    resume: s.claudeSessionId,
+    fork: true,
+    items: itemsFromTranscript(lines),
+    note: 'Forked: a copy of the conversation so far. The original is unchanged.',
+  })
+}
+
 const resuming = new Set<string>()
 /**
  * Opens a session from the list. A saved one (no process behind it) resumes
@@ -656,6 +701,10 @@ export async function setChatPermissionMode(id: string, mode: string) {
 export type ChatImage = { mediaType: string; data: string; url: string }
 
 export async function sendChatMessage(id: string, text: string, images: ChatImage[] = []) {
+  // A session is named after its first message, unless the user named it.
+  const s = useSessions.getState().sessions.find((x) => x.id === id)
+  const first = !useSessions.getState().chats[id]?.items.some((i) => i.type === 'user')
+  if (s && first && !s.renamed && text.trim()) patchSession(id, { title: titleFrom(text) })
   patchChat(id, (c) => ({
     busy: true,
     busySince: Date.now(),

@@ -271,6 +271,13 @@ pub struct ChatStart {
     effort: Option<String>,
     /// Continue an earlier session by id.
     resume: Option<String>,
+    /// With `resume`: start a copy of that conversation under a new id
+    /// (`--fork-session`), leaving the original as it was.
+    #[serde(default)]
+    fork: bool,
+    /// The new session's id (`--session-id`), so a fork is known before Claude replies.
+    #[serde(default)]
+    session_id: Option<String>,
 }
 
 /// The built-in tools a chat gets: exactly Claude Code's default print-mode set (2.1.351)
@@ -315,7 +322,21 @@ pub(crate) fn chat_args(opts: &ChatStart) -> Vec<String> {
             args.push(v.clone());
         }
     }
+    // Checked against the CLI: --resume A --fork-session --session-id B answers
+    // with A's history and saves the conversation as B.
+    if opts.fork && args.iter().any(|a| a == "--resume") {
+        args.push("--fork-session".into());
+        if let Some(id) = opts.session_id.as_ref().filter(|v| is_session_id(v)) {
+            args.push("--session-id".into());
+            args.push(id.clone());
+        }
+    }
     args
+}
+
+/// A Claude Code session id: a UUID (hex digits and dashes), never a path.
+fn is_session_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
 #[tauri::command]
@@ -424,7 +445,7 @@ pub fn session_stop(app: tauri::AppHandle, id: String) -> Result<(), String> {
 /// switches between chat and terminal: both resume the same conversation, and
 /// the chat is rebuilt from this record.
 pub(crate) fn transcript_in(config_dir: &Path, session_id: &str) -> Result<Option<Vec<String>>, String> {
-    if session_id.is_empty() || !session_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+    if !is_session_id(session_id) {
         return Err("Not a Claude Code session id.".into());
     }
     let Ok(dirs) = std::fs::read_dir(config_dir.join("projects")) else { return Ok(None) };
@@ -753,6 +774,8 @@ mod tests {
             permission_mode: Some(" ".into()),
             effort: Some("high".into()),
             resume: Some("abc".into()),
+            fork: false,
+            session_id: None,
         };
         let a = chat_args(&opts).join(" ");
         assert!(a.contains("--input-format stream-json --output-format stream-json"));
@@ -763,5 +786,11 @@ mod tests {
         }
         assert!(a.contains("--model sonnet") && a.contains("--effort high") && a.contains("--resume abc"));
         assert!(!a.contains("--permission-mode"), "blank values are skipped: {a}");
+        assert!(!a.contains("--fork-session"));
+        let id = "731d95a9-ffcf-4611-b557-f1ccba639f00";
+        let fork = ChatStart { fork: true, session_id: Some(id.into()), ..opts };
+        assert!(chat_args(&fork).join(" ").ends_with(&format!("--resume abc --fork-session --session-id {id}")));
+        let odd = ChatStart { session_id: Some("../x".into()), ..fork };
+        assert!(!chat_args(&odd).join(" ").contains("--session-id"), "only real ids are passed");
     }
 }
