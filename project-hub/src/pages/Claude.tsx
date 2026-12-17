@@ -36,6 +36,7 @@ import { revealFolder } from '@/hooks/useProjectMemory'
 import {
   closeSession,
   isRunning,
+  openSession,
   startTerminal,
   switchView,
   useSessions,
@@ -159,7 +160,7 @@ function ClaudePage() {
             sessions={shown}
             activeId={activeId}
             onSelect={select}
-            onOpen={setActive}
+            onOpen={openSession}
             onNew={newAs}
           />,
           slot,
@@ -203,7 +204,7 @@ function ClaudePage() {
 
             <Section title={selected ? `Sessions · ${selected.label}` : 'Sessions'}>
               {shown.map((s) => (
-                <SessionRow key={s.id} session={s} active={s.id === activeId} onClick={() => setActive(s.id)} />
+                <SessionRow key={s.id} session={s} active={s.id === activeId} onClick={() => openSession(s.id)} />
               ))}
               {/* Runs as the selected account. */}
               <button

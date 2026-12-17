@@ -43,7 +43,7 @@ export function ToolGroup({ tools, active }: { tools: ToolItem[]; active: boolea
   )
 }
 
-function ToolRow({ tool }: { tool: ToolItem }) {
+export function ToolRow({ tool }: { tool: ToolItem }) {
   const [open, setOpen] = useState(false)
   const { label, detail } = describeTool(tool.name, tool.input)
   return (
