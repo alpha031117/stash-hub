@@ -33,6 +33,7 @@ import { groupItems } from '@/lib/toolGroups'
 import { chatTurns, isPlanTool } from '@/lib/chatPlan'
 import { PlanCard, WorkingLine } from '@/components/claude/ChatProgress'
 import { ContinueBar } from '@/components/claude/ContinueBar'
+import { QuestionCard } from '@/components/claude/QuestionCard'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -501,6 +502,8 @@ function Item({ item, sessionId, live }: { item: ChatItem; sessionId: string; li
     case 'tool':
       return <ToolGroup tools={[item]} active={false} sessionId={sessionId} />
     case 'permission':
+      // Claude's multiple-choice questions come as a permission prompt; they get their own card.
+      if (item.tool === 'AskUserQuestion') return <QuestionCard item={item} sessionId={sessionId} live={live} />
       return <PermissionCard item={item} sessionId={sessionId} live={live} />
     case 'result':
       return (

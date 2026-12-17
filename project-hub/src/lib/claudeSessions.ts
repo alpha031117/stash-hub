@@ -18,9 +18,11 @@ import {
   itemsFromTranscript,
   nextKey,
   note,
+  settingsFromTranscript,
   type ChatItem,
   type ChatState,
 } from '@/lib/claudeChat'
+import { DEFAULT_PERMISSION_MODE } from '@/lib/claudePrefs'
 
 export type { ChatItem, ChatState, ModelOption, PermissionSuggestion } from '@/lib/claudeChat'
 
@@ -58,10 +60,12 @@ export type ClaudeSession = {
   restored?: boolean
   /** Its row in Supabase's claude_sessions; kept when Continue or a view switch replaces the entry. */
   dbId?: string
-  /** Chat options to start it again with. */
+  /** Options to start it again with, in either view (chat and terminal keep them in sync). */
   model?: string | null
   permissionMode?: string | null
   effort?: string | null
+  /** The model id the chat was using when it switched to the terminal, to tell whether /model changed it there. */
+  modelInUse?: string | null
 }
 
 export const isRunning = (s: ClaudeSession) => s.exitCode == null && !s.restored
@@ -330,6 +334,12 @@ export type StartTerminal = {
   replaces?: string
   /** A plain shell for the right panel (not a session: not listed or saved). */
   shell?: boolean
+  /** Settings (the permission mode defaults to the one last used). */
+  permissionMode?: string | null
+  model?: string | null
+  effort?: string | null
+  /** See ClaudeSession.modelInUse. */
+  modelInUse?: string | null
 }
 
 /** Shell terminals of the right panel (by id), which aren't sessions. */
@@ -388,10 +398,19 @@ export async function startTerminal(opts: StartTerminal): Promise<string> {
 
   // A known session id makes the terminal resumable after StashHub closes.
   const claudeSessionId = opts.signIn || opts.shell ? null : (opts.resume ?? crypto.randomUUID())
+  // A Claude terminal starts with the chat's settings: the same model, effort
+  // and permission mode (by default the mode last used, Auto at first).
+  const claude = !opts.signIn && !opts.shell
+  const permissionMode = claude ? (opts.permissionMode ?? DEFAULT_PERMISSION_MODE) : null
+  const model = claude ? (opts.model ?? null) : null
+  const effort = claude ? (opts.effort ?? null) : null
   const args = [
     ...(opts.args ?? []),
     ...(claudeSessionId ? (opts.resume ? ['--resume', claudeSessionId] : ['--session-id', claudeSessionId]) : []),
     ...(opts.remote ? ['--remote-control', opts.remote] : []),
+    ...(permissionMode ? ['--permission-mode', permissionMode] : []),
+    ...(model ? ['--model', model] : []),
+    ...(effort ? ['--effort', effort] : []),
   ]
   try {
     id = await invoke<string>('term_start', {
@@ -431,6 +450,10 @@ export async function startTerminal(opts: StartTerminal): Promise<string> {
       remote: opts.remote ?? null,
       signIn: !!opts.signIn,
       claudeSessionId,
+      permissionMode,
+      model,
+      effort,
+      modelInUse: opts.modelInUse ?? null,
     },
     opts.replaces,
   )
@@ -483,12 +506,14 @@ export type StartChat = {
 
 export async function startChat(opts: StartChat): Promise<string> {
   await ensureListening()
+  // A new chat (or one that never had a mode) starts in the mode last used, Auto at first.
+  const permissionMode = opts.permissionMode ?? DEFAULT_PERMISSION_MODE
   const id = await invoke<string>('chat_start', {
     opts: {
       account: opts.accountId,
       project: opts.project ? projectArg(opts.project) : null,
       model: opts.model ?? null,
-      permissionMode: opts.permissionMode ?? null,
+      permissionMode,
       effort: opts.effort ?? null,
       resume: opts.resume ?? null,
     },
@@ -509,7 +534,7 @@ export async function startChat(opts: StartChat): Promise<string> {
       signIn: false,
       claudeSessionId: opts.resume ?? null,
       model: opts.model ?? null,
-      permissionMode: opts.permissionMode ?? null,
+      permissionMode,
       effort: opts.effort ?? null,
     },
     opts.replaces,
@@ -533,20 +558,47 @@ export async function continueSession(id: string): Promise<string> {
     title: s.title,
     replaces: id,
   }
-  if (s.kind === 'terminal') return startTerminal({ ...base, remote: s.remote, resume: s.claudeSessionId })
-  // The chat as Claude Code saved it (a session loaded from the database has no copy here).
+  // The conversation as Claude Code saved it (a session loaded from the database has no copy here).
   const lines = await invoke<string[] | null>('session_transcript', {
     account: s.accountId,
     sessionId: s.claudeSessionId,
   }).catch(() => null)
+  const settings = currentSettings(s, lines)
+  if (s.kind === 'terminal')
+    return startTerminal({
+      ...base,
+      ...settings,
+      modelInUse: s.modelInUse,
+      remote: s.remote,
+      resume: s.claudeSessionId,
+    })
   return startChat({
     ...base,
-    model: s.model,
-    permissionMode: s.permissionMode,
-    effort: s.effort,
+    ...settings,
     resume: s.claudeSessionId,
     items: lines?.length ? itemsFromTranscript(lines) : (chats[id]?.items ?? []),
   })
+}
+
+/**
+ * The model, effort and permission mode a session should start with in its
+ * next view. After a terminal, what was changed there (/model, /effort,
+ * Shift+Tab) wins: Claude Code's saved record says what it last used. A chat
+ * applies its own changes to the session as they're made.
+ */
+function currentSettings(
+  s: ClaudeSession,
+  lines: string[] | null,
+): { model: string | null; effort: string | null; permissionMode: string | null } {
+  const own = { model: s.model ?? null, effort: s.effort ?? null, permissionMode: s.permissionMode ?? null }
+  if (s.kind !== 'terminal' || !lines?.length) return own
+  const t = settingsFromTranscript(lines)
+  return {
+    // The record has the full model id; keep the alias picked in the chat unless /model changed it.
+    model: t.model && t.model !== s.modelInUse ? t.model : own.model,
+    effort: t.effort ?? own.effort,
+    permissionMode: t.permissionMode ?? own.permissionMode,
+  }
 }
 
 const resuming = new Set<string>()
@@ -594,6 +646,7 @@ export async function setChatEffort(id: string, effort: string) {
 }
 
 export async function setChatPermissionMode(id: string, mode: string) {
+  // This session only: new sessions still start in Auto (the user's request).
   patchSession(id, { permissionMode: mode })
   patchChat(id, () => ({ permissionMode: mode }))
   await control(id, REQ.change, { subtype: 'set_permission_mode', mode })
@@ -649,6 +702,32 @@ export async function answerPermission(id: string, requestId: string, decision: 
   await send(id, { type: 'control_response', response: { subtype: 'success', request_id: requestId, response } })
   patchChat(id, (c) => ({
     items: c.items.map((i) => (i.type === 'permission' && i.requestId === requestId ? { ...i, decision } : i)),
+  }))
+}
+
+/**
+ * Answers Claude's AskUserQuestion: allowing the call with the answers added
+ * to its input is how Claude Code receives them (checked against the CLI:
+ * the tool result reads `"<question>"="<answer>"`). `null` skips: the call is
+ * denied and Claude goes on without an answer.
+ */
+export async function answerQuestion(id: string, requestId: string, answers: Record<string, string> | null) {
+  const chat = useSessions.getState().chats[id]
+  const item = chat?.items.find((i) => i.type === 'permission' && i.requestId === requestId)
+  if (!item || item.type !== 'permission' || item.decision) return
+  const response = answers
+    ? { behavior: 'allow', updatedInput: { ...item.input, answers } }
+    : {
+        behavior: 'deny',
+        message: 'The user skipped these questions. Go on with your best judgement, or ask in plain text.',
+      }
+  await send(id, { type: 'control_response', response: { subtype: 'success', request_id: requestId, response } })
+  patchChat(id, (c) => ({
+    items: c.items.map((i) =>
+      i.type === 'permission' && i.requestId === requestId
+        ? { ...i, decision: answers ? 'allow' : 'deny', ...(answers ? { answers } : {}) }
+        : i,
+    ),
   }))
 }
 
@@ -748,13 +827,19 @@ export async function switchView(id: string, to: SessionKind, opts: { remote?: s
       title: s.title,
       replaces: id,
     }
+    const settings = currentSettings(s, lines)
     if (to === 'terminal')
-      return await startTerminal({ ...base, remote: 'remote' in opts ? opts.remote : s.remote, resume })
+      return await startTerminal({
+        ...base,
+        ...settings,
+        // The model the chat resolved to, so a /model change in the terminal can be told apart.
+        modelInUse: s.kind === 'chat' ? (chats[id]?.model ?? null) : s.modelInUse,
+        remote: 'remote' in opts ? opts.remote : s.remote,
+        resume,
+      })
     return await startChat({
       ...base,
-      model: s.model,
-      permissionMode: s.permissionMode,
-      effort: s.effort,
+      ...settings,
       resume,
       items: lines?.length ? itemsFromTranscript(lines) : (chats[id]?.items ?? []),
       note: '',

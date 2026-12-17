@@ -39,11 +39,16 @@ export type ChatItem =
       type: 'permission'
       key: string
       requestId: string
+      /** The name shown (Claude Code's display name when it gives one). */
       toolName: string
+      /** The tool's real name, e.g. AskUserQuestion (questions show as a card, not a permission prompt). */
+      tool?: string
       input: Record<string, unknown>
       description: string | null
       suggestions: PermissionSuggestion[]
       decision?: 'allow' | 'always' | 'deny'
+      /** A question's answers, by question text (once answered). */
+      answers?: Record<string, string>
     }
   | {
       type: 'result'
@@ -297,6 +302,7 @@ export function applyChatMessage(c: ChatState, m: Record<string, unknown>): { st
               key: `perm-${requestId}`,
               requestId,
               toolName: String(req.display_name ?? req.tool_name),
+              tool: String(req.tool_name),
               input: (req.input as Record<string, unknown>) ?? {},
               description: typeof req.description === 'string' ? req.description : null,
               // Only suggestions that last for this session: StashHub never saves a rule to settings files.
@@ -340,6 +346,38 @@ export function applyChatMessage(c: ChatState, m: Record<string, unknown>): { st
     }
   }
   return { state: c }
+}
+
+/**
+ * The model, effort and permission mode Claude Code last used in a saved
+ * conversation: each reply records its model and effort, each user turn its
+ * permission mode, and a `permission-mode` line marks a change (Shift+Tab).
+ * Used when a session goes from the terminal back to chat. Pure.
+ */
+export function settingsFromTranscript(lines: string[]): {
+  model: string | null
+  effort: string | null
+  permissionMode: string | null
+} {
+  const out = { model: null as string | null, effort: null as string | null, permissionMode: null as string | null }
+  for (const line of lines) {
+    let m: Record<string, unknown>
+    try {
+      m = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (m.isSidechain) continue
+    if ((m.type === 'user' || m.type === 'permission-mode') && typeof m.permissionMode === 'string')
+      out.permissionMode = m.permissionMode
+    if (m.type === 'assistant') {
+      const model = (m.message as { model?: unknown } | undefined)?.model
+      // "<synthetic>" marks a message Claude Code wrote itself (an error, an interruption).
+      if (typeof model === 'string' && model && !model.startsWith('<')) out.model = model
+      if (typeof m.effort === 'string' && m.effort) out.effort = m.effort
+    }
+  }
+  return out
 }
 
 /**

@@ -4,8 +4,6 @@ import {
   FolderKanban,
   Megaphone,
   NotebookPen,
-  Bot,
-  MessageSquare,
   Settings,
   SquareTerminal,
   PanelLeftClose,
@@ -22,8 +20,6 @@ const NAV = [
   { to: '/standup', icon: Megaphone, label: 'Stand-up' },
   { to: '/notes', icon: NotebookPen, label: 'Notes' },
   { to: '/claude', icon: SquareTerminal, label: 'Claude' },
-  { to: '/claude-code', icon: Bot, label: "Stasher's Memory" },
-  { to: '/chat', icon: MessageSquare, label: 'Stasher' },
   { to: '/settings', icon: Settings, label: 'Settings' },
 ]
 

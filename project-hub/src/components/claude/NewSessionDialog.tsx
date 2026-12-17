@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
+import { DEFAULT_PERMISSION_MODE } from '@/lib/claudePrefs'
 
 const DEFAULT = '__default__'
 const MODELS = [
@@ -25,8 +26,8 @@ const MODELS = [
   { value: 'sonnet', label: 'Sonnet' },
   { value: 'haiku', label: 'Haiku' },
 ]
+// No "Account default": a session starts in the mode last used (Auto at first), the user's choice.
 const MODES = [
-  { value: DEFAULT, label: 'Account default' },
   { value: 'manual', label: 'Ask first' },
   { value: 'acceptEdits', label: 'Accept edits' },
   { value: 'plan', label: 'Plan only' },
@@ -61,7 +62,7 @@ function NewSessionForm({ onOpenChange, accounts, initialAccount }: Props) {
   )
   const [projectId, setProjectId] = useState<string | null>(null)
   const [model, setModel] = useState(DEFAULT)
-  const [mode, setMode] = useState(DEFAULT)
+  const [mode, setMode] = useState<string>(DEFAULT_PERMISSION_MODE)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
@@ -87,7 +88,7 @@ function NewSessionForm({ onOpenChange, accounts, initialAccount }: Props) {
         project,
         title,
         model: model === DEFAULT ? null : model,
-        permissionMode: mode === DEFAULT ? null : mode,
+        permissionMode: mode,
       })
       onOpenChange(false)
     } catch (err) {

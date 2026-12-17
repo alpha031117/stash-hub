@@ -26,7 +26,8 @@ export function groupItems(items: ChatItem[]): Block[] {
   }
   for (const item of items) {
     if (item.type === 'tool') run.push(item)
-    else if (item.type === 'permission' && item.decision) held.push(item)
+    // An answered question stays in view (it shows the answers); other answered prompts fold away.
+    else if (item.type === 'permission' && item.decision && item.tool !== 'AskUserQuestion') held.push(item)
     else {
       flush()
       blocks.push({ kind: 'item', item })
@@ -40,6 +41,11 @@ const BROWSER = 'mcp__stashhub-browser__'
 
 const str = (input: Record<string, unknown>, k: string) => (typeof input[k] === 'string' ? (input[k] as string) : '')
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}…` : t)
+/** The first question of an AskUserQuestion call. */
+const questionText = (input: Record<string, unknown>) => {
+  const q = Array.isArray(input.questions) ? (input.questions[0] as { question?: unknown } | undefined) : undefined
+  return typeof q?.question === 'string' ? q.question : ''
+}
 const base = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p
 /** `https://host/path?x` → `host/path`, for reading. */
 const shortUrl = (u: string) => {
@@ -115,6 +121,8 @@ export function describeTool(name: string, input: Record<string, unknown>): { la
     case 'Agent':
     case 'Task':
       return { label: 'Ran an agent', detail: clip(str(input, 'description'), 80) || undefined }
+    case 'AskUserQuestion':
+      return { label: 'Asked you', detail: clip(questionText(input), 80) || undefined }
     case 'TodoWrite':
       return { label: 'Updated the to-do list' }
     case 'Skill':
