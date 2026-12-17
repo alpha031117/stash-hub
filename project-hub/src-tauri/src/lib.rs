@@ -4,6 +4,7 @@ mod claude_sessions;
 mod browser;
 mod browser_mcp;
 mod workspace;
+mod git_view;
 mod claude_code;
 mod github;
 mod google;
@@ -84,6 +85,9 @@ pub fn run() {
             ca_usage,
             session_transcript,
             machine_name,
+            git_view::gv_info,
+            git_view::gv_diff,
+            git_view::gv_file,
             browser::browser_open,
             browser::browser_bounds,
             browser::browser_visible,
