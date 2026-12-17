@@ -3,15 +3,37 @@
 
 export type PermissionSuggestion = Record<string, unknown>
 
+/** One hunk of Claude Code's `structuredPatch` (lines start with ' ', '-' or '+'). */
+export type PatchHunk = { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }
+
+/**
+ * What a file edit (Edit, MultiEdit, Write) changed, from the tool result's
+ * `tool_use_result`. `original` is the file before the edit; it isn't saved
+ * with the session (it can be large), so a restored chat shows the hunks only.
+ */
+export type FileEdit = {
+  filePath: string
+  /** create = a new file (every line added). */
+  kind: 'create' | 'update'
+  hunks: PatchHunk[]
+  original?: string | null
+}
+
 export type ChatItem =
-  | { type: 'user'; key: string; text: string }
+  | {
+      type: 'user'
+      key: string
+      text: string
+      /** Pasted images as data URLs; '' for one dropped when the chat was saved. */
+      images?: string[]
+    }
   | { type: 'text'; key: string; text: string }
   | {
       type: 'tool'
       key: string
       name: string
       input: Record<string, unknown>
-      result?: { text: string; isError: boolean }
+      result?: { text: string; isError: boolean; edit?: FileEdit }
     }
   | {
       type: 'permission'
@@ -127,6 +149,48 @@ function resultText(content: unknown): string {
   return ''
 }
 
+function isHunk(h: unknown): h is PatchHunk {
+  if (!h || typeof h !== 'object') return false
+  const x = h as Record<string, unknown>
+  return typeof x.oldStart === 'number' && typeof x.newStart === 'number' && Array.isArray(x.lines)
+}
+
+/**
+ * A file edit out of a tool result's structured result: `tool_use_result` in
+ * stream-json, `toolUseResult` in a saved transcript. Exported for tests.
+ */
+export function fileEditFrom(r: unknown): FileEdit | undefined {
+  if (!r || typeof r !== 'object') return undefined
+  const x = r as Record<string, unknown>
+  if (typeof x.filePath !== 'string' || !Array.isArray(x.structuredPatch)) return undefined
+  const original = typeof x.originalFile === 'string' ? x.originalFile : null
+  let hunks: PatchHunk[] = x.structuredPatch.filter(isHunk).map((h) => ({
+    oldStart: h.oldStart,
+    oldLines: h.oldLines ?? 0,
+    newStart: h.newStart,
+    newLines: h.newLines ?? 0,
+    lines: h.lines.map(String),
+  }))
+  // A new file comes with an empty patch: every line of its content is added.
+  const create = x.type === 'create'
+  if (create && !hunks.length && typeof x.content === 'string') {
+    const lines = x.content.replace(/\r?\n$/, '').split(/\r?\n/)
+    hunks = [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: lines.length, lines: lines.map((l) => `+${l}`) }]
+  }
+  if (!hunks.length) return undefined
+  return { filePath: x.filePath, kind: create ? 'create' : 'update', hunks, original }
+}
+
+/** Data URLs of a message's base64 image blocks. */
+export function imageUrls(content: unknown): string[] {
+  if (!Array.isArray(content)) return []
+  return (content as Array<Record<string, unknown>>)
+    .filter((b) => b?.type === 'image')
+    .map((b) => b.source as { type?: string; media_type?: string; data?: string } | undefined)
+    .filter((src) => src?.type === 'base64' && !!src.data)
+    .map((src) => `data:${src!.media_type ?? 'image/png'};base64,${src!.data}`)
+}
+
 /** Applies one stream-json message from Claude Code to the chat. Exported for tests. */
 export function applyChatMessage(c: ChatState, m: Record<string, unknown>): { state: ChatState; reply?: unknown } {
   const type = m.type
@@ -175,9 +239,11 @@ export function applyChatMessage(c: ChatState, m: Record<string, unknown>): { st
     const content = (m.message as { content?: unknown })?.content
     if (!Array.isArray(content)) return { state: c }
     let items = c.items
-    for (const b of content as Array<Record<string, unknown>>) {
-      if (b.type !== 'tool_result') continue
-      const result = { text: resultText(b.content), isError: !!b.is_error }
+    const blocks = (content as Array<Record<string, unknown>>).filter((b) => b.type === 'tool_result')
+    // The structured result belongs to the message's tool result (one per message).
+    const edit = blocks.length === 1 ? fileEditFrom(m.tool_use_result ?? m.toolUseResult) : undefined
+    for (const b of blocks) {
+      const result = { text: resultText(b.content), isError: !!b.is_error, ...(edit && !b.is_error ? { edit } : {}) }
       items = items.map((it) => (it.type === 'tool' && it.key === b.tool_use_id ? { ...it, result } : it))
     }
     return { state: { ...c, items } }
@@ -305,21 +371,22 @@ export function itemsFromTranscript(lines: string[]): ChatItem[] {
               .filter((b) => b.type === 'text' && typeof b.text === 'string')
               .map((b) => b.text as string)
           : []
+    // Images go with the first line the user typed in that message.
+    let images = imageUrls(content)
     for (const t of texts) {
       const text = t.trim()
       // Slash-command output, reminders and other tagged context: not something the user typed.
       if (!text || text.startsWith('<')) continue
-      c = {
-        ...c,
-        items: [
-          ...c.items,
-          text.startsWith('[Request interrupted')
-            ? note('Stopped by you.', 'info')
-            : { type: 'user', key: nextKey('user'), text },
-        ],
-      }
+      const item: ChatItem = text.startsWith('[Request interrupted')
+        ? note('Stopped by you.', 'info')
+        : { type: 'user', key: nextKey('user'), text, ...(images.length ? { images } : {}) }
+      if (item.type === 'user') images = []
+      c = { ...c, items: [...c.items, item] }
     }
-    if (Array.isArray(content)) c = applyChatMessage(c, { type: 'user', message }).state
+    // Images sent with no text.
+    if (images.length) c = { ...c, items: [...c.items, { type: 'user', key: nextKey('user'), text: '', images }] }
+    if (Array.isArray(content))
+      c = applyChatMessage(c, { type: 'user', message, toolUseResult: m.toolUseResult }).state
   }
   return c.items
 }
