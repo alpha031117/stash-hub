@@ -275,13 +275,14 @@ pub struct ChatStart {
 
 /// The built-in tools a chat gets: exactly Claude Code's default print-mode set (2.1.351)
 /// plus the task tools, which print mode leaves out unless `--tools` names them.
-/// They give the chat its step checklist (the user's request). `--tools` takes
+/// They give the chat its step checklist, and AskUserQuestion its question cards
+/// (both the user's requests; questions arrive as permission prompts). `--tools` takes
 /// names only ("default" can't be combined with names), and names the installed
 /// CLI doesn't know are ignored, so the list is safe across versions.
 const CHAT_TOOLS: &str = "Task,Bash,CronCreate,CronDelete,CronList,Edit,EnterWorktree,ExitWorktree,Glob,Grep,\
 ListAgents,LSP,McpTaskCheck,Monitor,NotebookEdit,PowerShell,PublishPlugin,PushNotification,Read,RemoteTrigger,\
 ReportFindings,ScheduleWakeup,SendMessage,ShareOnboardingGuide,Skill,TaskStop,ToolSearch,WebSearch,Workflow,Write,\
-TaskCreate,TaskGet,TaskList,TaskUpdate";
+TaskCreate,TaskGet,TaskList,TaskUpdate,AskUserQuestion";
 
 /// This computer's name. Saved sessions are listed per machine, because Claude
 /// Code's transcript, and so `--resume`, only exists where the session ran.
@@ -435,7 +436,7 @@ pub(crate) fn transcript_in(config_dir: &Path, session_id: &str) -> Result<Optio
         let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
         let lines: Vec<String> = text
             .lines()
-            .filter(|l| l.contains("\"type\":\"user\"") || l.contains("\"type\":\"assistant\""))
+            .filter(|l| ["\"type\":\"user\"", "\"type\":\"assistant\"", "\"type\":\"permission-mode\""].iter().any(|t| l.contains(t)))
             .map(str::to_owned)
             .collect();
         let skip = lines.len().saturating_sub(4000);
@@ -757,7 +758,7 @@ mod tests {
         assert!(a.contains("--input-format stream-json --output-format stream-json"));
         assert!(a.contains("--permission-prompt-tool stdio"));
         let tools = &chat_args(&opts)[chat_args(&opts).iter().position(|x| x == "--tools").unwrap() + 1];
-        for t in ["Bash", "Read", "Edit", "Write", "TaskCreate", "TaskUpdate"] {
+        for t in ["Bash", "Read", "Edit", "Write", "TaskCreate", "TaskUpdate", "AskUserQuestion"] {
             assert!(tools.split(',').any(|x| x == t), "{t} missing from --tools");
         }
         assert!(a.contains("--model sonnet") && a.contains("--effort high") && a.contains("--resume abc"));
