@@ -5,7 +5,7 @@ import { persist } from 'zustand/middleware'
 // The Claude page's right panel: workspace files, the built-in browser and a
 // terminal (a shell in the session's project folder), like the user's reference.
 
-export type PanelTool = 'files' | 'browser' | 'terminal'
+export type PanelTool = 'files' | 'browser' | 'terminal' | 'changes'
 
 type Panel = {
   open: boolean
@@ -14,7 +14,10 @@ type Panel = {
   width: number
   /** The browser's last address. */
   url: string
+  /** The file edit the Changes tab shows: a chat's tool item. */
+  change: { sessionId: string; key: string } | null
   show: (tool: PanelTool | null) => void
+  showChange: (sessionId: string, key: string) => void
   setOpen: (open: boolean) => void
   setWidth: (w: number) => void
   setUrl: (url: string) => void
@@ -27,7 +30,9 @@ export const usePanel = create<Panel>()(
       tool: null,
       width: 520,
       url: '',
+      change: null,
       show: (tool) => set({ open: true, tool }),
+      showChange: (sessionId, key) => set({ open: true, tool: 'changes', change: { sessionId, key } }),
       setOpen: (open) => set({ open }),
       setWidth: (width) => set({ width }),
       setUrl: (url) => set({ url }),
@@ -47,7 +52,10 @@ export function toUrl(input: string): string {
   return `https://duckduckgo.com/?q=${encodeURIComponent(t)}`
 }
 
-export const SHORTCUTS: Record<PanelTool, { label: string; keys: string; match: (e: KeyboardEvent) => boolean }> = {
+/** The tools the launcher and shortcuts open (Changes opens by itself when Claude edits a file). */
+export type LaunchTool = Exclude<PanelTool, 'changes'>
+
+export const SHORTCUTS: Record<LaunchTool, { label: string; keys: string; match: (e: KeyboardEvent) => boolean }> = {
   files: {
     label: 'Open workspace files',
     keys: 'Ctrl Alt E',

@@ -43,7 +43,7 @@ import {
   type ClaudeSession,
   type SessionKind,
 } from '@/lib/claudeSessions'
-import { SHORTCUTS, usePanel, type PanelTool } from '@/lib/claudePanel'
+import { SHORTCUTS, usePanel, type LaunchTool } from '@/lib/claudePanel'
 import { SidePanel } from '@/components/claude/panel/SidePanel'
 import { ChatView } from '@/components/claude/ChatView'
 import { TerminalView } from '@/components/claude/TerminalView'
@@ -97,7 +97,7 @@ function ClaudePage() {
   // Ctrl+Alt+E / Ctrl+T / Ctrl+Shift+J open the panel's tools (before the terminal sees them).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const hit = (Object.keys(SHORTCUTS) as PanelTool[]).find((t) => SHORTCUTS[t].match(e))
+      const hit = (Object.keys(SHORTCUTS) as LaunchTool[]).find((t) => SHORTCUTS[t].match(e))
       if (!hit) return
       e.preventDefault()
       e.stopPropagation()

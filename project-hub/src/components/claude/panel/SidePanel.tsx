@@ -1,12 +1,13 @@
-import { FolderOpen, Globe, SquareTerminal, X } from 'lucide-react'
+import { FileDiff, FolderOpen, Globe, SquareTerminal, X } from 'lucide-react'
 import type { ClaudeSession } from '@/lib/claudeSessions'
-import { SHORTCUTS, usePanel, type PanelTool } from '@/lib/claudePanel'
+import { SHORTCUTS, usePanel, type LaunchTool } from '@/lib/claudePanel'
 import { FilesPanel } from '@/components/claude/panel/FilesPanel'
 import { BrowserPanel } from '@/components/claude/panel/BrowserPanel'
 import { ShellPanel } from '@/components/claude/panel/ShellPanel'
+import { ChangesPanel } from '@/components/claude/panel/ChangesPanel'
 import { cn } from '@/lib/utils'
 
-const TOOLS: { tool: PanelTool; icon: typeof Globe; name: string }[] = [
+const TOOLS: { tool: LaunchTool; icon: typeof Globe; name: string }[] = [
   { tool: 'files', icon: FolderOpen, name: 'Files' },
   { tool: 'browser', icon: Globe, name: 'Browser' },
   { tool: 'terminal', icon: SquareTerminal, name: 'Terminal' },
@@ -36,6 +37,18 @@ export function SidePanel({ session }: { session: ClaudeSession | null }) {
         ))}
         <button
           type="button"
+          onClick={() => show('changes')}
+          title="Files Claude changed in this chat"
+          className={cn(
+            'flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs',
+            tool === 'changes' ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:bg-muted/60',
+          )}
+        >
+          <FileDiff className="size-3.5" />
+          Changes
+        </button>
+        <button
+          type="button"
           onClick={() => setOpen(false)}
           title="Close the panel"
           className="ml-auto rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -47,13 +60,14 @@ export function SidePanel({ session }: { session: ClaudeSession | null }) {
         {tool === 'files' && <FilesPanel project={project} />}
         {tool === 'browser' && <BrowserPanel />}
         {tool === 'terminal' && <ShellPanel accountId={session?.accountId ?? 'main'} project={project} />}
+        {tool === 'changes' && <ChangesPanel session={session} />}
         {!tool && <Launcher onPick={show} />}
       </div>
     </div>
   )
 }
 
-function Launcher({ onPick }: { onPick: (t: PanelTool) => void }) {
+function Launcher({ onPick }: { onPick: (t: LaunchTool) => void }) {
   return (
     <div
       className="flex h-full items-center justify-center p-6"

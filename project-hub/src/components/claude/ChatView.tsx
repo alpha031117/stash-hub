@@ -1,7 +1,21 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, ArrowUp, ChevronDown, FolderOpen, Gauge, ShieldCheck, Sparkles, Square } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowUp,
+  ChevronDown,
+  FolderOpen,
+  Gauge,
+  Image as ImageIcon,
+  ImagePlus,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  X,
+} from 'lucide-react'
+import { imageFiles, imageFromFile, MAX_IMAGES } from '@/lib/chatImages'
 import {
   answerPermission,
+  type ChatImage,
   isRunning,
   interruptChat,
   sendChatMessage,
@@ -81,6 +95,7 @@ const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}…` : t
 export function ChatView({ session }: { session: ClaudeSession }) {
   const chat = useSessions((s) => s.chats[session.id])
   const [draft, setDraft] = useState('')
+  const [images, setImages] = useState<ChatImage[]>([])
   const end = useRef<HTMLDivElement>(null)
   const ended = !isRunning(session)
 
@@ -95,14 +110,24 @@ export function ChatView({ session }: { session: ClaudeSession }) {
 
   const submit = () => {
     const text = draft.trim()
-    if (!text || chat.busy || ended) return
+    if ((!text && !images.length) || chat.busy || ended) return
     setDraft('')
-    void sendChatMessage(session.id, text)
+    setImages([])
+    void sendChatMessage(session.id, text, images)
   }
 
   const composer = (
     <>
-      <Composer session={session} chat={chat} draft={draft} setDraft={setDraft} submit={submit} autoFocus={empty} />
+      <Composer
+        session={session}
+        chat={chat}
+        draft={draft}
+        setDraft={setDraft}
+        images={images}
+        setImages={setImages}
+        submit={submit}
+        autoFocus={empty}
+      />
       <ProjectLine session={session} />
     </>
   )
@@ -146,7 +171,7 @@ export function ChatView({ session }: { session: ClaudeSession }) {
               <Fragment key={t.key}>
                 {groupItems(shown).map((b) =>
                   b.kind === 'tools' ? (
-                    <ToolGroup key={b.key} tools={b.tools} active={false} />
+                    <ToolGroup key={b.key} tools={b.tools} active={false} sessionId={session.id} />
                   ) : (
                     <Item key={b.item.key} item={b.item} sessionId={session.id} live={!ended} />
                   ),
@@ -164,7 +189,12 @@ export function ChatView({ session }: { session: ClaudeSession }) {
             )
           })}
           {chat.busy && !waiting && (
-            <WorkingLine turn={turns[turns.length - 1]} streaming={!!chat.streaming} since={chat.busySince ?? null} />
+            <WorkingLine
+              sessionId={session.id}
+              turn={turns[turns.length - 1]}
+              streaming={!!chat.streaming}
+              since={chat.busySince ?? null}
+            />
           )}
           <div ref={end} />
         </div>
@@ -205,6 +235,8 @@ function Composer({
   chat,
   draft,
   setDraft,
+  images,
+  setImages,
   submit,
   autoFocus,
 }: {
@@ -212,10 +244,24 @@ function Composer({
   chat: ChatState
   draft: string
   setDraft: (v: string) => void
+  images: ChatImage[]
+  setImages: React.Dispatch<React.SetStateAction<ChatImage[]>>
   submit: () => void
   autoFocus: boolean
 }) {
   const id = session.id
+  const picker = useRef<HTMLInputElement>(null)
+  const [imageError, setImageError] = useState<string | null>(null)
+  const addImages = async (files: File[]) => {
+    setImageError(null)
+    const room = MAX_IMAGES - images.length
+    if (room <= 0) return setImageError(`Up to ${MAX_IMAGES} images per message.`)
+    const read = await Promise.allSettled(files.slice(0, room).map(imageFromFile))
+    const ok = read.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
+    if (ok.length) setImages((cur) => [...cur, ...ok].slice(0, MAX_IMAGES))
+    if (ok.length < read.length) setImageError("Some images couldn't be read.")
+    else if (files.length > room) setImageError(`Up to ${MAX_IMAGES} images per message.`)
+  }
   const modeValue = chat.permissionMode === 'default' ? 'manual' : (chat.permissionMode ?? '')
   // The option picked (an alias such as opus), else the account default.
   const picked = session.model ?? 'default'
@@ -230,10 +276,35 @@ function Composer({
 
   return (
     <div className="rounded-2xl border bg-background shadow-sm focus-within:border-foreground/25">
+      {images.length > 0 && (
+        <div className="flex flex-wrap gap-2 px-3 pt-3">
+          {images.map((img, i) => (
+            <div key={i} className="group relative size-16 overflow-hidden rounded-lg border bg-muted">
+              <img src={img.url} alt={`Pasted image ${i + 1}`} className="size-full object-cover" />
+              <button
+                type="button"
+                onClick={() => setImages((cur) => cur.filter((_, j) => j !== i))}
+                title="Remove this image"
+                className="absolute right-0.5 top-0.5 rounded-full bg-background/90 p-0.5 text-muted-foreground opacity-0 shadow-sm transition-opacity hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+              >
+                <X className="size-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {imageError && <p className="px-4 pt-2 text-xs text-destructive">{imageError}</p>}
       <Textarea
         value={draft}
         autoFocus={autoFocus}
         onChange={(e) => setDraft(e.target.value)}
+        onPaste={(e) => {
+          const files = imageFiles(e.clipboardData)
+          if (!files.length) return
+          // An image copied from a browser also comes with its HTML/text: keep only the image.
+          e.preventDefault()
+          void addImages(files)
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault()
@@ -245,6 +316,26 @@ function Composer({
         rows={3}
       />
       <div className="flex items-center gap-1 border-t border-dashed px-2 py-1.5">
+        <button
+          type="button"
+          onClick={() => picker.current?.click()}
+          className={trigger}
+          title="Add images (or paste one into the message)"
+        >
+          <ImagePlus className="size-3.5" />
+        </button>
+        <input
+          ref={picker}
+          type="file"
+          accept="image/png,image/jpeg,image/gif,image/webp"
+          multiple
+          hidden
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? [])
+            e.target.value = ''
+            if (files.length) void addImages(files)
+          }}
+        />
         <DropdownMenu>
           <DropdownMenuTrigger className={trigger} title="When Claude asks before acting">
             <ShieldCheck className="size-3.5" />
@@ -355,7 +446,7 @@ function Composer({
               size="icon"
               className="ml-1 size-8 rounded-lg"
               onClick={submit}
-              disabled={!draft.trim()}
+              disabled={!draft.trim() && !images.length}
               title="Send (Enter)"
             >
               <ArrowUp className="size-4" />
@@ -371,10 +462,34 @@ function Item({ item, sessionId, live }: { item: ChatItem; sessionId: string; li
   switch (item.type) {
     case 'user':
       return (
-        <div className="flex justify-end">
-          <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-primary px-3.5 py-2 text-sm text-primary-foreground">
-            {item.text}
-          </div>
+        <div className="flex flex-col items-end gap-1.5">
+          {!!item.images?.length && (
+            <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+              {item.images.map((url, i) =>
+                url ? (
+                  <img
+                    key={i}
+                    src={url}
+                    alt={`Image ${i + 1}`}
+                    className="max-h-40 max-w-60 rounded-xl border object-contain"
+                  />
+                ) : (
+                  // Images aren't kept when StashHub saves the chat.
+                  <span
+                    key={i}
+                    className="flex items-center gap-1 rounded-lg border px-2 py-1 text-xs text-muted-foreground"
+                  >
+                    <ImageIcon className="size-3.5" /> Image
+                  </span>
+                ),
+              )}
+            </div>
+          )}
+          {item.text && (
+            <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-primary px-3.5 py-2 text-sm text-primary-foreground">
+              {item.text}
+            </div>
+          )}
         </div>
       )
     case 'text':
@@ -384,7 +499,7 @@ function Item({ item, sessionId, live }: { item: ChatItem; sessionId: string; li
         </div>
       )
     case 'tool':
-      return <ToolGroup tools={[item]} active={false} />
+      return <ToolGroup tools={[item]} active={false} sessionId={sessionId} />
     case 'permission':
       return <PermissionCard item={item} sessionId={sessionId} live={live} />
     case 'result':

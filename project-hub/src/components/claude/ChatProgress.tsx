@@ -73,10 +73,12 @@ function Dots() {
  * run, and a chevron that lists the turn's tool calls.
  */
 export function WorkingLine({
+  sessionId,
   turn,
   streaming,
   since,
 }: {
+  sessionId: string
   turn: Turn | undefined
   streaming: boolean
   since: number | null
@@ -110,7 +112,7 @@ export function WorkingLine({
       {open && tools.length > 0 && (
         <div className="mt-2 divide-y overflow-hidden rounded-xl border">
           {tools.map((t) => (
-            <ToolRow key={t.key} tool={t} />
+            <ToolRow key={t.key} tool={t} sessionId={sessionId} />
           ))}
         </div>
       )}

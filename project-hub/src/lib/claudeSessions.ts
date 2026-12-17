@@ -8,6 +8,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import { openExternal } from '@/lib/github'
 import { parseRateLimitEvent, useClaudeUsage } from '@/lib/claudeUsage'
+import { usePanel } from '@/lib/claudePanel'
 import { projectArg, type PmProject } from '@/hooks/useProjectMemory'
 import { deleteSavedSession } from '@/lib/claudeSessionSync'
 import {
@@ -79,14 +80,25 @@ type Saved = Pick<Store, 'sessions' | 'activeId' | 'chats' | 'snapshots'>
 const MAX_SAVED = 40
 const MAX_ITEMS = 400
 
-/** A chat as saved: no live state, long tool output cut. */
+/** A tool item as saved: long output cut, and no copy of the file an edit started from. */
+function slimTool(i: Extract<ChatItem, { type: 'tool' }>): ChatItem {
+  if (!i.result) return i
+  let result = i.result
+  if (result.text.length > 4000) result = { ...result, text: `${result.text.slice(0, 4000)}… (cut when saved)` }
+  if (result.edit?.original != null) result = { ...result, edit: { ...result.edit, original: null } }
+  return result === i.result ? i : { ...i, result }
+}
+
+/** A chat as saved: no live state, long tool output cut, pasted images left out (localStorage is small). */
 function slimChat(c: ChatState): ChatState {
   const items = c.items
     .slice(-MAX_ITEMS)
     .map((i): ChatItem =>
-      i.type === 'tool' && i.result && i.result.text.length > 4000
-        ? { ...i, result: { ...i.result, text: `${i.result.text.slice(0, 4000)}… (cut when saved)` } }
-        : i,
+      i.type === 'tool'
+        ? slimTool(i)
+        : i.type === 'user' && i.images?.some(Boolean)
+          ? { ...i, images: i.images.map(() => '') }
+          : i,
     )
   return { ...emptyChat(), ...c, items, busy: false, streaming: '' }
 }
@@ -587,15 +599,28 @@ export async function setChatPermissionMode(id: string, mode: string) {
   await control(id, REQ.change, { subtype: 'set_permission_mode', mode })
 }
 
-export async function sendChatMessage(id: string, text: string) {
+/** An image pasted into the composer, ready to send (base64 without the data: prefix). */
+export type ChatImage = { mediaType: string; data: string; url: string }
+
+export async function sendChatMessage(id: string, text: string, images: ChatImage[] = []) {
   patchChat(id, (c) => ({
     busy: true,
     busySince: Date.now(),
     streaming: '',
-    items: [...c.items, { type: 'user', key: nextKey('user'), text }],
+    items: [
+      ...c.items,
+      { type: 'user', key: nextKey('user'), text, ...(images.length ? { images: images.map((i) => i.url) } : {}) },
+    ],
   }))
+  // Images first, then the text, as Claude Code itself sends a pasted screenshot.
+  const content = images.length
+    ? [
+        ...images.map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.mediaType, data: i.data } })),
+        ...(text ? [{ type: 'text', text }] : []),
+      ]
+    : text
   try {
-    await send(id, { type: 'user', message: { role: 'user', content: text } })
+    await send(id, { type: 'user', message: { role: 'user', content } })
   } catch (err) {
     patchChat(id, (c) => ({ busy: false, items: [...c.items, note(String(err), 'error')] }))
   }
@@ -646,6 +671,13 @@ function onChatLine(id: string, line: string) {
   }
   const { state, reply } = applyChatMessage(cur, m)
   if (state !== cur) useSessions.setState((s) => ({ chats: { ...s.chats, [id]: state } }))
+  // Claude just changed a file: show it in the right panel with the change marked.
+  if (m.type === 'user' && state !== cur) {
+    const edited = state.items.find(
+      (it, i) => it.type === 'tool' && it.result?.edit && !(cur.items[i]?.type === 'tool' && cur.items[i].result),
+    )
+    if (edited && useSessions.getState().activeId === id) usePanel.getState().showChange(id, edited.key)
+  }
   // Remember Claude Code's session id so Continue can resume this chat.
   if (state.claudeSessionId && state.claudeSessionId !== cur.claudeSessionId)
     patchSession(id, { claudeSessionId: state.claudeSessionId })
