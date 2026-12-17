@@ -10,6 +10,7 @@ import { openExternal } from '@/lib/github'
 import { parseRateLimitEvent, useClaudeUsage } from '@/lib/claudeUsage'
 import { usePanel } from '@/lib/claudePanel'
 import { projectArg, type PmProject } from '@/hooks/useProjectMemory'
+import { deleteSavedSession } from '@/lib/claudeSessionSync'
 import {
   REQ,
   applyChatMessage,
@@ -55,6 +56,8 @@ export type ClaudeSession = {
   claudeSessionId: string | null
   /** Loaded from an earlier StashHub run: no process behind it until Continue. */
   restored?: boolean
+  /** Its row in Supabase's claude_sessions; kept when Continue or a view switch replaces the entry. */
+  dbId?: string
   /** Chat options to start it again with. */
   model?: string | null
   permissionMode?: string | null
@@ -294,6 +297,10 @@ export const hasTerminal = (id: string) => terminals.has(id)
 /** Add a session, or put it in place of an earlier one (Continue). */
 function addSession(session: ClaudeSession, replaces: string | undefined, chat?: ChatState) {
   if (replaces) forget(replaces)
+  if (!session.signIn) {
+    const old = replaces ? useSessions.getState().sessions.find((x) => x.id === replaces) : undefined
+    session = { ...session, dbId: old?.dbId ?? crypto.randomUUID() }
+  }
   useSessions.setState((s) => {
     const at = replaces ? s.sessions.findIndex((x) => x.id === replaces) : -1
     const sessions = s.sessions.filter((x) => x.id !== replaces)
@@ -526,16 +533,40 @@ export async function continueSession(id: string): Promise<string> {
     title: s.title,
     replaces: id,
   }
-  return s.kind === 'terminal'
-    ? startTerminal({ ...base, remote: s.remote, resume: s.claudeSessionId })
-    : startChat({
-        ...base,
-        model: s.model,
-        permissionMode: s.permissionMode,
-        effort: s.effort,
-        resume: s.claudeSessionId,
-        items: chats[id]?.items ?? [],
-      })
+  if (s.kind === 'terminal') return startTerminal({ ...base, remote: s.remote, resume: s.claudeSessionId })
+  // The chat as Claude Code saved it (a session loaded from the database has no copy here).
+  const lines = await invoke<string[] | null>('session_transcript', {
+    account: s.accountId,
+    sessionId: s.claudeSessionId,
+  }).catch(() => null)
+  return startChat({
+    ...base,
+    model: s.model,
+    permissionMode: s.permissionMode,
+    effort: s.effort,
+    resume: s.claudeSessionId,
+    items: lines?.length ? itemsFromTranscript(lines) : (chats[id]?.items ?? []),
+  })
+}
+
+const resuming = new Set<string>()
+/**
+ * Opens a session from the list. A saved one (no process behind it) resumes
+ * straight away with `claude --resume` (the user's request), once.
+ */
+export function openSession(id: string) {
+  useSessions.getState().setActive(id)
+  const s = useSessions.getState().sessions.find((x) => x.id === id)
+  if (!s?.restored || !s.claudeSessionId || resuming.has(id)) return
+  resuming.add(id)
+  void continueSession(id)
+    .catch((err) =>
+      useSessions.setState((st) => {
+        const c = st.chats[id] ?? emptyChat()
+        return { chats: { ...st.chats, [id]: { ...c, items: [...c.items, note(String(err), 'error')] } } }
+      }),
+    )
+    .finally(() => resuming.delete(id))
 }
 
 const send = (id: string, message: unknown) => invoke('chat_send', { id, message })
@@ -574,6 +605,7 @@ export type ChatImage = { mediaType: string; data: string; url: string }
 export async function sendChatMessage(id: string, text: string, images: ChatImage[] = []) {
   patchChat(id, (c) => ({
     busy: true,
+    busySince: Date.now(),
     streaming: '',
     items: [
       ...c.items,
@@ -670,7 +702,9 @@ function forget(id: string) {
 /** Stop the process (if running) and remove the session from the list.
  * Claude Code's own copy of the conversation stays on disk. */
 export async function closeSession(id: string) {
+  const dbId = useSessions.getState().sessions.find((x) => x.id === id)?.dbId
   forget(id)
+  if (dbId) void deleteSavedSession(dbId)
   useSessions.setState((s) => {
     const sessions = s.sessions.filter((x) => x.id !== id)
     const chats = { ...s.chats }

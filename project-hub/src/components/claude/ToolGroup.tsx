@@ -45,7 +45,7 @@ export function ToolGroup({ tools, active, sessionId }: { tools: ToolItem[]; act
   )
 }
 
-function ToolRow({ tool, sessionId }: { tool: ToolItem; sessionId: string }) {
+export function ToolRow({ tool, sessionId }: { tool: ToolItem; sessionId: string }) {
   const [open, setOpen] = useState(false)
   const { label, detail } = describeTool(tool.name, tool.input)
   const edit = tool.result?.edit

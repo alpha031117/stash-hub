@@ -273,6 +273,27 @@ pub struct ChatStart {
     resume: Option<String>,
 }
 
+/// The built-in tools a chat gets: exactly Claude Code's default print-mode set (2.1.351)
+/// plus the task tools, which print mode leaves out unless `--tools` names them.
+/// They give the chat its step checklist (the user's request). `--tools` takes
+/// names only ("default" can't be combined with names), and names the installed
+/// CLI doesn't know are ignored, so the list is safe across versions.
+const CHAT_TOOLS: &str = "Task,Bash,CronCreate,CronDelete,CronList,Edit,EnterWorktree,ExitWorktree,Glob,Grep,\
+ListAgents,LSP,McpTaskCheck,Monitor,NotebookEdit,PowerShell,PublishPlugin,PushNotification,Read,RemoteTrigger,\
+ReportFindings,ScheduleWakeup,SendMessage,ShareOnboardingGuide,Skill,TaskStop,ToolSearch,WebSearch,Workflow,Write,\
+TaskCreate,TaskGet,TaskList,TaskUpdate";
+
+/// This computer's name. Saved sessions are listed per machine, because Claude
+/// Code's transcript, and so `--resume`, only exists where the session ran.
+#[tauri::command]
+pub fn machine_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "this-computer".into())
+}
+
 pub(crate) fn chat_args(opts: &ChatStart) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
@@ -282,6 +303,7 @@ pub(crate) fn chat_args(opts: &ChatStart) -> Vec<String> {
         "--include-partial-messages",
         "--permission-prompts", "host",
         "--permission-prompt-tool", "stdio",
+        "--tools", CHAT_TOOLS,
     ]
     .iter()
     .map(|s| s.to_string())
@@ -734,6 +756,10 @@ mod tests {
         let a = chat_args(&opts).join(" ");
         assert!(a.contains("--input-format stream-json --output-format stream-json"));
         assert!(a.contains("--permission-prompt-tool stdio"));
+        let tools = &chat_args(&opts)[chat_args(&opts).iter().position(|x| x == "--tools").unwrap() + 1];
+        for t in ["Bash", "Read", "Edit", "Write", "TaskCreate", "TaskUpdate"] {
+            assert!(tools.split(',').any(|x| x == t), "{t} missing from --tools");
+        }
         assert!(a.contains("--model sonnet") && a.contains("--effort high") && a.contains("--resume abc"));
         assert!(!a.contains("--permission-mode"), "blank values are skipped: {a}");
     }

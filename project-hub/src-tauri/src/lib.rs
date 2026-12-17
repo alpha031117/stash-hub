@@ -11,7 +11,7 @@ mod project_memory;
 
 use agent_setup::{agent_cli_save_session, agent_github_mcp_setup, agent_setup_status};
 use claude_accounts::{ca_add, ca_ids, ca_list, ca_logout, ca_remove, ca_rename, ca_set_main};
-use claude_sessions::{ca_usage, chat_send, session_transcript, chat_start, session_stop, term_resize, term_start, term_write, Sessions};
+use claude_sessions::{ca_usage, chat_send, machine_name, session_transcript, chat_start, session_stop, term_resize, term_start, term_write, Sessions};
 use claude_code::{cc_list_projects, cc_mavis_brain, cc_project_detail, cc_status};
 use github::{gh_pr_states, gh_token_clear, gh_token_from_claude, gh_token_set, gh_token_status};
 use tauri::Manager;
@@ -83,6 +83,7 @@ pub fn run() {
             chat_start,
             ca_usage,
             session_transcript,
+            machine_name,
             browser::browser_open,
             browser::browser_bounds,
             browser::browser_visible,
