@@ -36,6 +36,7 @@ uuid = { version = "1", features = ["v4"] }
 
 # The browser tools call WebView2's DevTools protocol (browser_mcp.rs); same versions as wry's.
 [target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.7.3"
 webview2-com = "0.38"
 windows = "0.61"
 

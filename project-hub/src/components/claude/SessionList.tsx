@@ -10,6 +10,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
+import { StatusDot } from './StatusDot'
 
 // Sessions grouped under their project (the user's reference: a project
 // heading that folds, its sessions under it, and a "…" menu on each row with
@@ -164,7 +165,7 @@ function SessionRow({
         ) : (
           <span className={cn('min-w-0 flex-1 truncate text-sm', active && 'font-medium')}>{label}</span>
         )}
-        {running && !renaming && <span className="size-1.5 shrink-0 rounded-full bg-green-500" title="Running" />}
+        {!renaming && <StatusDot session={s} />}
         {!renaming && (
           <DropdownMenu>
             <DropdownMenuTrigger
