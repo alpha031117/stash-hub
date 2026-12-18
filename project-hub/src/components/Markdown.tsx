@@ -40,9 +40,39 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
   return nodes
 }
 
+/** Splits a table row into cells: `|` inside `code` or written as \\| doesn't split. */
+function tableCells(line: string): string[] {
+  let row = line.trim()
+  if (row.startsWith('|')) row = row.slice(1)
+  if (row.endsWith('|') && !row.endsWith('\\|')) row = row.slice(0, -1)
+  const cells: string[] = []
+  let cell = ''
+  let code = false
+  for (let i = 0; i < row.length; i++) {
+    const c = row[i]
+    if (c === '\\' && row[i + 1] === '|') {
+      cell += '|'
+      i++
+    } else if (c === '`') {
+      code = !code
+      cell += c
+    } else if (c === '|' && !code) {
+      cells.push(cell.trim())
+      cell = ''
+    } else cell += c
+  }
+  cells.push(cell.trim())
+  return cells
+}
+
+/** A GFM table's separator row (`|---|:--:|`), whose colons give each column's alignment. */
+const SEPARATOR = /^\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?$/
+
+type Align = 'left' | 'center' | 'right' | undefined
+
 // Lightweight markdown renderer for brain content. Not a full CommonMark engine —
 // handles headings (as bold), bold, inline code, fenced code, bullets, ordered
-// lists, horizontal rules, and leading YAML frontmatter.
+// lists, tables, horizontal rules, and leading YAML frontmatter.
 export function Markdown({ text }: { text: string }) {
   const lines = text.replace(/\r\n/g, '\n').split('\n')
   const blocks: React.ReactNode[] = []
@@ -97,6 +127,63 @@ export function Markdown({ text }: { text: string }) {
       continue
     }
 
+    // Table: a header row, then a separator row, then body rows (all starting with |).
+    if (
+      trimmed.includes('|') &&
+      i + 1 < lines.length &&
+      SEPARATOR.test(lines[i + 1].trim()) &&
+      lines[i + 1].includes('|')
+    ) {
+      const head = tableCells(trimmed)
+      const align: Align[] = tableCells(lines[i + 1]).map((c) =>
+        c.startsWith(':') && c.endsWith(':')
+          ? 'center'
+          : c.endsWith(':')
+            ? 'right'
+            : c.startsWith(':')
+              ? 'left'
+              : undefined,
+      )
+      i += 2
+      const rows: string[][] = []
+      while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim() !== '') {
+        rows.push(tableCells(lines[i]))
+        i++
+      }
+      const k = key++
+      blocks.push(
+        <div key={`t${k}`} className="overflow-x-auto">
+          <table className="w-max min-w-full border-collapse text-left">
+            <thead>
+              <tr className="border-b">
+                {head.map((c, j) => (
+                  <th
+                    key={j}
+                    style={{ textAlign: align[j] }}
+                    className="whitespace-nowrap px-2 py-1 font-semibold text-foreground"
+                  >
+                    {renderInline(c, `th${k}-${j}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, ri) => (
+                <tr key={ri} className="border-b border-border/60 last:border-0">
+                  {head.map((_, j) => (
+                    <td key={j} style={{ textAlign: align[j] }} className="px-2 py-1 align-top">
+                      {renderInline(r[j] ?? '', `td${k}-${ri}-${j}`)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      )
+      continue
+    }
+
     // Horizontal rule.
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       blocks.push(<hr key={`hr${key++}`} className="border-border" />)
@@ -109,10 +196,7 @@ export function Markdown({ text }: { text: string }) {
     if (h) {
       const level = h[1].length
       blocks.push(
-        <p
-          key={`h${key++}`}
-          className={cn('text-foreground', level <= 2 ? 'font-semibold' : 'font-medium')}
-        >
+        <p key={`h${key++}`} className={cn('text-foreground', level <= 2 ? 'font-semibold' : 'font-medium')}>
           {renderInline(h[2], `h${key}`)}
         </p>,
       )
@@ -159,7 +243,5 @@ export function Markdown({ text }: { text: string }) {
     i++
   }
 
-  return (
-    <div className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">{blocks}</div>
-  )
+  return <div className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">{blocks}</div>
 }

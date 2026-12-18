@@ -19,6 +19,7 @@ import {
   type TaskStatus,
 } from '@/hooks/useTasks'
 import { useTags } from '@/hooks/useTags'
+import { useProjectCompanyId } from '@/hooks/useProjects'
 import { useFilterStore } from '@/stores/filterStore'
 import { useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
@@ -27,6 +28,7 @@ import { TaskCard } from '@/components/kanban/TaskCard'
 import { TaskDialog } from '@/components/kanban/TaskDialog'
 import { FilterBar } from '@/components/kanban/FilterBar'
 import { Button } from '@/components/ui/button'
+import { branchSummaries } from '@/lib/github'
 
 const STATUSES: TaskStatus[] = ['backlog', 'todo', 'in_progress', 'review', 'done']
 
@@ -40,13 +42,18 @@ export function Board({ projectId }: Props) {
   const qc = useQueryClient()
   const { data: tasks = [] } = useTasks(projectId)
   const updateTask = useUpdateTask(projectId)
-  const { data: _tags } = useTags()   // preload for FilterBar + TaskDialog
+  const companyId = useProjectCompanyId(projectId)
+  const { data: _tags } = useTags(companyId)   // preload for FilterBar + TaskDialog
 
   const [dragActive, setDragActive] = useState<Task | null>(null)
   const [dialog, setDialog] = useState<DialogState>({ open: false })
 
   const search = useFilterStore((s) => s.search)
   const priorities = useFilterStore((s) => s.priorities)
+  const branchFilter = useFilterStore((s) => s.branch)
+  const branches = useMemo(() => branchSummaries(tasks).map((b) => b.name), [tasks])
+  // The filter store is shared across projects: ignore a branch this project doesn't have.
+  const branch = branchFilter && branches.includes(branchFilter) ? branchFilter : null
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -56,12 +63,13 @@ export function Board({ projectId }: Props) {
     const filtered = tasks.filter((t) => {
       if (search && !t.title.toLowerCase().includes(search.toLowerCase())) return false
       if (priorities.length && !priorities.includes(t.priority)) return false
+      if (branch && t.branch !== branch) return false
       return true
     })
     return Object.fromEntries(
       STATUSES.map((s) => [s, filtered.filter((t) => t.status === s)]),
     ) as Record<TaskStatus, Task[]>
-  }, [tasks, search, priorities])
+  }, [tasks, search, priorities, branch])
 
   const tagColorMap = useMemo(
     () => ({}) as Record<string, Record<string, string | null>>,
@@ -142,7 +150,7 @@ export function Board({ projectId }: Props) {
   return (
     <div className="space-y-3 flex flex-col flex-1 min-h-0">
       <div className="flex items-center gap-3">
-        <FilterBar />
+        <FilterBar companyId={companyId} branches={branches} />
         <Button
           size="sm"
           className="ml-auto shrink-0"

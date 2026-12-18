@@ -11,8 +11,15 @@ export type Tag = {
 
 const QUERY_KEY = (companyId: string | null) => ['tags', companyId]
 
-export function useTags() {
-  const companyId = useUiStore((s) => s.activeCompanyId)
+/** Tags belong to a company. Pass the project's company when one is open, so tags
+ * still work in "All companies" mode; otherwise the active company is used. */
+function useTagCompany(companyId?: string | null) {
+  const active = useUiStore((s) => s.activeCompanyId)
+  return companyId ?? active
+}
+
+export function useTags(forCompanyId?: string | null) {
+  const companyId = useTagCompany(forCompanyId)
 
   return useQuery({
     queryKey: QUERY_KEY(companyId),
@@ -29,9 +36,9 @@ export function useTags() {
   })
 }
 
-export function useCreateTag() {
+export function useCreateTag(forCompanyId?: string | null) {
   const qc = useQueryClient()
-  const companyId = useUiStore((s) => s.activeCompanyId)
+  const companyId = useTagCompany(forCompanyId)
 
   return useMutation({
     mutationFn: async (values: { name: string; color?: string }) => {
@@ -47,9 +54,9 @@ export function useCreateTag() {
   })
 }
 
-export function useDeleteTag() {
+export function useDeleteTag(forCompanyId?: string | null) {
   const qc = useQueryClient()
-  const companyId = useUiStore((s) => s.activeCompanyId)
+  const companyId = useTagCompany(forCompanyId)
 
   return useMutation({
     mutationFn: async (id: string) => {

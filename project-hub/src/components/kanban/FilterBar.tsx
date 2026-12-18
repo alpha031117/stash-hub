@@ -1,8 +1,8 @@
-import { Search, X } from 'lucide-react'
+import { GitBranch, Search } from 'lucide-react'
 import { useFilterStore } from '@/stores/filterStore'
 import { useTags } from '@/hooks/useTags'
 import { Input } from '@/components/ui/input'
-import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import type { TaskPriority } from '@/hooks/useTasks'
 
@@ -15,17 +15,20 @@ const PRIORITY_CLASS: Record<TaskPriority, string> = {
   urgent: 'bg-red-100 text-red-700 border-red-200',
 }
 
-export function FilterBar() {
+const ALL_BRANCHES = '__all__'
+
+export function FilterBar({ companyId, branches = [] }: { companyId: string | null; branches?: string[] }) {
   const search = useFilterStore((s) => s.search)
   const priorities = useFilterStore((s) => s.priorities)
   const tagIds = useFilterStore((s) => s.tagIds)
   const setSearch = useFilterStore((s) => s.setSearch)
   const togglePriority = useFilterStore((s) => s.togglePriority)
   const toggleTag = useFilterStore((s) => s.toggleTag)
-  const reset = useFilterStore((s) => s.reset)
+  const branchFilter = useFilterStore((s) => s.branch)
+  const setBranch = useFilterStore((s) => s.setBranch)
+  const branch = branchFilter && branches.includes(branchFilter) ? branchFilter : null
 
-  const { data: tags = [] } = useTags()
-  const hasFilters = search || priorities.length > 0 || tagIds.length > 0
+  const { data: tags = [] } = useTags(companyId)
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -73,11 +76,33 @@ export function FilterBar() {
         </button>
       ))}
 
-      {hasFilters && (
-        <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={reset}>
-          <X className="size-3 mr-1" /> Clear
-        </Button>
+      {branches.length > 0 && (
+        <Select value={branch ?? ALL_BRANCHES} onValueChange={(v) => setBranch(v === ALL_BRANCHES ? null : (v as string))}>
+          <SelectTrigger size="sm" className="h-7 text-xs max-w-56" title={branch ?? 'All branches'}>
+            <GitBranch className="size-3" />
+            <SelectValue>
+              {(v: string) => (
+                <span className={cn('truncate', v !== ALL_BRANCHES && 'font-mono')}>
+                  {v === ALL_BRANCHES ? 'All branches' : v}
+                </span>
+              )}
+            </SelectValue>
+          </SelectTrigger>
+          {/* Drop below the trigger (not over it) and size to the branch names, up to a
+              limit; long names truncate instead of running under the check mark. */}
+          <SelectContent alignItemWithTrigger={false} align="start" className="w-auto min-w-48 max-w-80">
+            <SelectItem value={ALL_BRANCHES} className="text-xs">
+              All branches
+            </SelectItem>
+            {branches.map((b) => (
+              <SelectItem key={b} value={b} className="text-xs" title={b}>
+                <span className="block max-w-[16.5rem] truncate font-mono">{b}</span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       )}
+
     </div>
   )
 }

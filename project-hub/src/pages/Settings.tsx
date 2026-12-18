@@ -1,7 +1,15 @@
 import { useState } from 'react'
-import { Bot, Brain, Calendar, Check, Loader2, RefreshCw, Unlink, Building2 } from 'lucide-react'
+import { useForm } from 'react-hook-form'
+import { zodResolver } from '@hookform/resolvers/zod'
+import { z } from 'zod'
+import { Bot, Brain, Calendar, Check, KeyRound, Loader2, RefreshCw, Unlink, Building2 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
+import { useAuth } from '@/hooks/useAuth'
+import { ClaudeAgentSetupCard } from '@/components/settings/ClaudeAgentSetupCard'
+import { StashFolderCard } from '@/components/settings/StashFolderCard'
 import { useUiStore } from '@/stores/uiStore'
 import { useCompanies } from '@/hooks/useCompanies'
 import {
@@ -238,6 +246,92 @@ function MavisRagCard() {
   )
 }
 
+const passwordSchema = z
+  .object({
+    current: z.string().min(1, 'Required'),
+    next: z.string().min(8, 'At least 8 characters'),
+    confirm: z.string(),
+  })
+  .refine((v) => v.next === v.confirm, { path: ['confirm'], message: "Passwords don't match" })
+  .refine((v) => v.next !== v.current, { path: ['next'], message: 'Choose a different password' })
+
+type PasswordValues = z.infer<typeof passwordSchema>
+
+function AccountCard() {
+  const email = useAuth((s) => s.session?.user.email)
+  const changePassword = useAuth((s) => s.changePassword)
+  const [done, setDone] = useState(false)
+  const form = useForm<PasswordValues>({
+    resolver: zodResolver(passwordSchema),
+    defaultValues: { current: '', next: '', confirm: '' },
+  })
+
+  const onSubmit = async (values: PasswordValues) => {
+    setDone(false)
+    const { error } = await changePassword(values.current, values.next)
+    if (error) {
+      form.setError(error.message.includes('Current password') ? 'current' : 'root', { message: error.message })
+      return
+    }
+    form.reset()
+    setDone(true)
+  }
+
+  const field = (name: keyof PasswordValues, label: string, autoComplete: string) => (
+    <FormField
+      control={form.control}
+      name={name}
+      render={({ field: f }) => (
+        <FormItem>
+          <FormLabel>{label}</FormLabel>
+          <FormControl>
+            <Input type="password" autoComplete={autoComplete} {...f} />
+          </FormControl>
+          <FormMessage />
+        </FormItem>
+      )}
+    />
+  )
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm font-semibold flex items-center gap-2">
+          <KeyRound className="size-4" />
+          Account
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          Signed in as <span className="font-medium text-foreground">{email}</span>
+        </p>
+        <Form {...form}>
+          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-3">
+            {field('current', 'Current password', 'current-password')}
+            {field('next', 'New password', 'new-password')}
+            {field('confirm', 'Confirm new password', 'new-password')}
+            {form.formState.errors.root && (
+              <p className="text-xs text-destructive">{form.formState.errors.root.message}</p>
+            )}
+            <div className="flex items-center gap-3">
+              <Button type="submit" size="sm" disabled={form.formState.isSubmitting}>
+                {form.formState.isSubmitting && <Loader2 className="size-3.5 mr-1.5 animate-spin" />}
+                Change password
+              </Button>
+              {done && (
+                <span className="flex items-center gap-1.5 text-sm text-green-600 font-medium">
+                  <Check className="size-4" />
+                  Password updated
+                </span>
+              )}
+            </div>
+          </form>
+        </Form>
+      </CardContent>
+    </Card>
+  )
+}
+
 export function Settings() {
   const activeCompanyId = useUiStore((s) => s.activeCompanyId)
   const { data: companies = [] } = useCompanies()
@@ -246,6 +340,8 @@ export function Settings() {
   return (
     <div className="space-y-6 max-w-xl">
       <h1 className="text-xl font-semibold">Settings</h1>
+
+      <AccountCard />
 
       {!activeCompanyId ? (
         <div className="flex items-center gap-3 p-4 rounded-lg border border-dashed text-sm text-muted-foreground">
@@ -269,6 +365,8 @@ export function Settings() {
       )}
 
       <ClaudeCodeCard />
+      <StashFolderCard />
+      <ClaudeAgentSetupCard />
       <MavisRagCard />
     </div>
   )

@@ -4,6 +4,7 @@ import { format } from 'date-fns'
 import { CalendarDays, GripVertical } from 'lucide-react'
 import type { Task } from '@/hooks/useTasks'
 import { cn } from '@/lib/utils'
+import { BranchChip, PrChip } from '@/components/kanban/GitLinks'
 
 const PRIORITY_CLASS: Record<Task['priority'], string> = {
   low: 'bg-slate-100 text-slate-600',
@@ -72,6 +73,8 @@ export function TaskCard({ task, onClick, tagColors = {} }: Props) {
               </span>
             )}
 
+            {task.pr_url && <PrChip task={task} />}
+
             {Object.keys(tagColors).length > 0 && (
               <span className="flex gap-1">
                 {Object.entries(tagColors).map(([id, color]) => (
@@ -84,6 +87,10 @@ export function TaskCard({ task, onClick, tagColors = {} }: Props) {
               </span>
             )}
           </div>
+
+          {task.branch && (
+            <BranchChip branch={task.branch} className="max-w-full" />
+          )}
         </div>
       </div>
     </div>
