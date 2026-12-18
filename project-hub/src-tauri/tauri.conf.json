@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "StashHub",
-  "version": "0.5.0",
+  "version": "1.0.0",
   "identifier": "com.alphachong.stashhub",
   "build": {
     "frontendDist": "../dist",
@@ -40,7 +40,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY1OUUzMTVDQUY0QTcwOQpSV1FKcC9US0ZlTlpCanBvcW5IS1JJY0dqZ1dMOE93bUdMZS9meGFnZWYwRUUzU0d4Yis2bHJBeQo=",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ4NDM1RDcxOTY2NzhDRTQKUldUa2pHZVdjVjFEMktkYUl2RGJWNzlFYy9XRTRoTndLN2JnYWVocHVWWXV5OEo5TytieFR2RnMK",
       "endpoints": [
         "https://github.com/alpha031117/stash-hub/releases/latest/download/latest.json"
       ]
