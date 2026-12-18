@@ -6,6 +6,7 @@ import { useMergeWatcher } from '@/hooks/useMergeWatcher'
 import { claudeAvailable } from '@/hooks/useClaudeAccounts'
 import { startUsagePoller } from '@/lib/claudeUsage'
 import { startBrowserBridge } from '@/lib/claudePanel'
+import { startReplyNotifier } from '@/lib/replyNotify'
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute'
 import { AppLayout } from '@/components/layout/AppLayout'
 import { AddToMavisDialog } from '@/components/AddToMavisDialog'
@@ -28,6 +29,13 @@ function BrowserBridge() {
   return null
 }
 
+/** "<chat> replied" desktop notifications; clicking one opens that chat on the Claude page. */
+function ReplyNotifier() {
+  const navigate = useNavigate()
+  useEffect(() => startReplyNotifier(() => window.location.pathname !== '/claude' && navigate('/claude')), [navigate])
+  return null
+}
+
 function App() {
   useAppUpdater()
   // Phase 5: close tasks whose PR merged (app-wide, independent of the page).
@@ -37,6 +45,7 @@ function App() {
   return (
     <BrowserRouter>
       {claudeAvailable && <BrowserBridge />}
+      {claudeAvailable && <ReplyNotifier />}
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/signup" element={<Signup />} />

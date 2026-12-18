@@ -9,6 +9,7 @@ mod claude_code;
 mod github;
 mod google;
 mod project_memory;
+mod notify;
 
 use agent_setup::{agent_cli_save_session, agent_github_mcp_setup, agent_setup_status};
 use claude_accounts::{ca_add, ca_ids, ca_list, ca_logout, ca_remove, ca_rename, ca_set_main};
@@ -85,6 +86,7 @@ pub fn run() {
             ca_usage,
             session_transcript,
             machine_name,
+            notify::notify_reply,
             git_view::gv_info,
             git_view::gv_diff,
             git_view::gv_file,
