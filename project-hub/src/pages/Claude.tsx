@@ -49,6 +49,7 @@ import { TerminalView } from '@/components/claude/TerminalView'
 import { UsageTab } from '@/components/claude/UsageTab'
 import { NewSessionDialog } from '@/components/claude/NewSessionDialog'
 import { ProjectSessions } from '@/components/claude/SessionList'
+import { StatusDot } from '@/components/claude/StatusDot'
 import { sessionLabel } from '@/lib/sessionGroups'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -391,9 +392,7 @@ function SidebarSessions({
                   <Icon className="size-4" />
                 </span>
                 {wide && <span className="min-w-0 flex-1 truncate text-left">{s.title}</span>}
-                {isRunning(s) && (
-                  <span className={cn('size-1.5 rounded-full bg-green-500', !wide && 'absolute right-1.5 top-2')} />
-                )}
+                <StatusDot session={s} className={cn(!wide && 'absolute right-1 top-1.5')} />
               </button>
             )
           })}
