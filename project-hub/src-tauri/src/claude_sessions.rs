@@ -140,13 +140,69 @@ pub struct TermStart {
     browser: bool,
 }
 
-/// `--mcp-config <file>` for StashHub's browser tools, when their server is running.
+/// `--mcp-config <file>…` for a session: StashHub's browser tools, when their server
+/// is running, and GitHub for an account that has no GitHub server of its own.
 /// Last on the command line: the option takes every value after it.
-fn browser_tools(app: &tauri::AppHandle) -> Vec<String> {
-    app.try_state::<crate::browser_mcp::BrowserMcp>()
-        .and_then(|s| s.config.clone())
-        .map(|p| vec!["--mcp-config".into(), p.to_string_lossy().into_owned()])
-        .unwrap_or_default()
+fn session_mcp(app: &tauri::AppHandle, home: &Path, account_dir: Option<&PathBuf>) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    if let Some(p) = app.try_state::<crate::browser_mcp::BrowserMcp>().and_then(|s| s.config.clone()) {
+        files.push(p.to_string_lossy().into_owned());
+    }
+    if let Some(p) = github_mcp_file(home, account_dir) {
+        files.push(p.to_string_lossy().into_owned());
+    }
+    if files.is_empty() {
+        return vec![];
+    }
+    let mut args = vec!["--mcp-config".to_string()];
+    args.extend(files);
+    args
+}
+
+/// Claude Code's `.claude.json` for an account: `<dir>/.claude.json` for an extra
+/// account, else the default config's (`$CLAUDE_CONFIG_DIR/.claude.json` or `~/.claude.json`).
+fn claude_json_path(home: &Path, config_env: Option<&PathBuf>) -> PathBuf {
+    match config_env {
+        Some(d) => d.join(".claude.json"),
+        None => match std::env::var_os("CLAUDE_CONFIG_DIR") {
+            Some(d) => PathBuf::from(d).join(".claude.json"),
+            None => home.join(".claude.json"),
+        },
+    }
+}
+
+fn read_json(path: &Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// The GitHub MCP server an extra account should borrow: the default config's
+/// user-scope `github` server, unless the account has its own. Settings step 3 and
+/// `stash setup-github` register it only in the default config, so without this the
+/// extra accounts' sessions have no GitHub tools and can't open PRs.
+fn borrowed_github_server(account: Option<&serde_json::Value>, default: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+    if account.and_then(|a| a.pointer("/mcpServers/github")).is_some() {
+        return None;
+    }
+    default?.pointer("/mcpServers/github").filter(|s| s.is_object()).cloned()
+}
+
+/// Writes `~/.stashhub/github-mcp.json` with the borrowed server and returns it;
+/// `None` for the default account, an account with its own server, or no server at all.
+/// The file holds the same token as `~/.claude.json`, in the same user-only home folder.
+fn github_mcp_file(home: &Path, account_dir: Option<&PathBuf>) -> Option<PathBuf> {
+    let account_dir = account_dir?;
+    let server = borrowed_github_server(
+        read_json(&claude_json_path(home, Some(account_dir))).as_ref(),
+        read_json(&claude_json_path(home, None)).as_ref(),
+    )?;
+    let dir = home.join(".stashhub");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("github-mcp.json");
+    let config = serde_json::json!({ "mcpServers": { "github": server } });
+    std::fs::write(&path, serde_json::to_vec_pretty(&config).ok()?)
+        .map_err(|e| log::warn!("github MCP config: {e}"))
+        .ok()?;
+    Some(path)
 }
 
 #[tauri::command]
@@ -178,7 +234,7 @@ pub fn term_start(app: tauri::AppHandle, opts: TermStart) -> Result<String, Stri
     }
     cmd.args(&opts.args);
     if opts.browser && !opts.shell {
-        cmd.args(browser_tools(&app));
+        cmd.args(session_mcp(&app, &home, account.config_env.as_ref()));
     }
     cmd.cwd(&cwd);
     cmd.env("TERM", "xterm-256color");
@@ -355,7 +411,7 @@ pub fn chat_start(app: tauri::AppHandle, opts: ChatStart) -> Result<String, Stri
         std::process::Command::new(&exe)
     };
     cmd.args(chat_args(&opts))
-        .args(browser_tools(&app))
+        .args(session_mcp(&app, &home, account.config_env.as_ref()))
         .current_dir(&cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -522,15 +578,7 @@ pub(crate) fn screen_text(s: &str) -> String {
 /// Folders this account has already trusted (Claude Code's own record, in
 /// its `.claude.json`; only the folder list is read).
 fn trusted_folders(home: &Path, config_env: Option<&PathBuf>) -> Vec<PathBuf> {
-    let file = match config_env {
-        Some(d) => d.join(".claude.json"),
-        None => match std::env::var_os("CLAUDE_CONFIG_DIR") {
-            Some(d) => PathBuf::from(d).join(".claude.json"),
-            None => home.join(".claude.json"),
-        },
-    };
-    let Ok(text) = std::fs::read_to_string(file) else { return vec![] };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else { return vec![] };
+    let Some(json) = read_json(&claude_json_path(home, config_env)) else { return vec![] };
     let Some(projects) = json.get("projects").and_then(|p| p.as_object()) else { return vec![] };
     projects
         .iter()
@@ -679,6 +727,21 @@ pub async fn ca_usage(app: tauri::AppHandle, account: String, prefer: Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_accounts_borrow_the_default_github_server() {
+        let gh = serde_json::json!({ "type": "http", "url": "https://api.githubcopilot.com/mcp/" });
+        let default = serde_json::json!({ "mcpServers": { "github": gh.clone(), "other": {} } });
+        let bare = serde_json::json!({ "projects": {} });
+        let own = serde_json::json!({ "mcpServers": { "github": { "type": "http", "url": "x" } } });
+        // No server of its own: borrow the default one.
+        assert_eq!(borrowed_github_server(Some(&bare), Some(&default)), Some(gh.clone()));
+        assert_eq!(borrowed_github_server(None, Some(&default)), Some(gh));
+        // Its own server wins; nothing to borrow without a default one.
+        assert_eq!(borrowed_github_server(Some(&own), Some(&default)), None);
+        assert_eq!(borrowed_github_server(Some(&bare), Some(&bare)), None);
+        assert_eq!(borrowed_github_server(Some(&bare), None), None);
+    }
 
     #[test]
     fn utf8_chunks_keep_characters_whole() {
